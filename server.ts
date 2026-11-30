@@ -2,7 +2,9 @@ import "dotenv/config";
 import express from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { handleGenerateExam, handleHealth, handleVerify } from "./server/examService.ts";
+import handleHealth from "./api/health.ts";
+import handleVerify from "./api/gemini/verify.ts";
+import handleGenerateExam from "./api/gemini/generate.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

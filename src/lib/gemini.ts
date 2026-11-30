@@ -79,7 +79,11 @@ async function parseApiResponsePayload(response: Response): Promise<{
   }
 }
 
-function getHttpFallbackErrorMessage(status: number, context: "generate" | "verify"): string {
+function getHttpFallbackErrorMessage(
+  status: number,
+  context: "generate" | "verify",
+  rawText?: string
+): string {
   if (status === 404 || status === 405) {
     return "Endpoint API server (/api/gemini) belum tersedia di deployment ini. Pastikan konfigurasi serverless function / server aktif.";
   }
@@ -88,6 +92,13 @@ function getHttpFallbackErrorMessage(status: number, context: "generate" | "veri
   }
   if (status === 504 || status === 502) {
     return "Waktu proses AI di server habis atau terputus (Timeout). Coba kurangi jumlah soal per paket lalu ulangi lagi.";
+  }
+  const cleanSnippet =
+    rawText && !rawText.trim().startsWith("<")
+      ? rawText.trim().replace(/\s+/g, " ").slice(0, 140)
+      : "";
+  if (cleanSnippet) {
+    return `Server error (HTTP ${status}): ${cleanSnippet}`;
   }
   return context === "verify"
     ? `Gagal memverifikasi koneksi AI di server (HTTP ${status}).`
@@ -113,7 +124,7 @@ export async function verifyGeminiConnection(
       body: JSON.stringify({ plan, model: targetModel, userApiKey }),
     });
 
-    const { data } = await parseApiResponsePayload(response);
+    const { data, rawText } = await parseApiResponsePayload(response);
 
     return {
       ok: Boolean(response.ok && data?.ok),
@@ -122,7 +133,7 @@ export async function verifyGeminiConnection(
         data?.error ||
         (response.ok
           ? `Terhubung ke server AI menggunakan ${targetModel}.`
-          : getHttpFallbackErrorMessage(response.status, "verify")),
+          : getHttpFallbackErrorMessage(response.status, "verify", rawText)),
       suggestedPlan: data?.suggestedPlan,
       code: data?.code,
     };
@@ -188,13 +199,13 @@ export async function generateExam(
     }),
   });
 
-  const { data: payload } = await parseApiResponsePayload(response);
+  const { data: payload, rawText } = await parseApiResponsePayload(response);
 
   if (!response.ok || !payload) {
     const err: ApiRequestError = new Error(
       payload?.error ||
         payload?.message ||
-        getHttpFallbackErrorMessage(response.status, "generate")
+        getHttpFallbackErrorMessage(response.status, "generate", rawText)
     );
     err.code = payload?.code;
     err.status = response.status;

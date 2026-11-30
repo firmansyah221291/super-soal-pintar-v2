@@ -319,7 +319,8 @@ export default function App() {
         errorMsg.includes("403")
       ) {
         notify(
-          errorMsg || "Koneksi AI server ditolak. Periksa GEMINI_API_KEY di Settings > Secrets.",
+          errorMsg ||
+            "Koneksi AI ditolak. Periksa Kode Akses Pribadi di Pengaturan atau GEMINI_API_KEY di server.",
           "error"
         );
       } else {

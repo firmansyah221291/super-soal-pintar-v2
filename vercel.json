@@ -1,0 +1,16 @@
+{
+  "functions": {
+    "api/gemini/generate.ts": {
+      "maxDuration": 60
+    },
+    "api/gemini/verify.ts": {
+      "maxDuration": 30
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

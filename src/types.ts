@@ -109,6 +109,6 @@ export interface ExamResult {
   kunciJawaban: { no: number; jawaban: string; penjelasan?: string }[];
   aiMeta?: {
     plan: GeminiPlan;
-    model: GeminiModelId;
+    model: string;
   };
 }

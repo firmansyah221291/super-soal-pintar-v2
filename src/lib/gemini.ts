@@ -66,6 +66,34 @@ export interface ApiRequestError extends Error {
   status?: number;
 }
 
+async function parseApiResponsePayload(response: Response): Promise<{
+  data: any;
+  rawText: string;
+}> {
+  const rawText = await response.text();
+  if (!rawText) return { data: null, rawText: "" };
+  try {
+    return { data: JSON.parse(rawText), rawText };
+  } catch {
+    return { data: null, rawText };
+  }
+}
+
+function getHttpFallbackErrorMessage(status: number, context: "generate" | "verify"): string {
+  if (status === 404 || status === 405) {
+    return "Endpoint API server (/api/gemini) belum tersedia di deployment ini. Pastikan konfigurasi serverless function / server aktif.";
+  }
+  if (status === 413) {
+    return "Ukuran data permintaan terlalu besar untuk dikirim ke server. Coba kurangi teks referensi materi.";
+  }
+  if (status === 504 || status === 502) {
+    return "Waktu proses AI di server habis atau terputus (Timeout). Coba kurangi jumlah soal per paket lalu ulangi lagi.";
+  }
+  return context === "verify"
+    ? `Gagal memverifikasi koneksi AI di server (HTTP ${status}).`
+    : `Gagal menyusun paket soal di server (HTTP ${status}). Silakan coba lagi.`;
+}
+
 export async function verifyGeminiConnection(
   plan: GeminiPlan = "free",
   model?: GeminiModelId
@@ -74,28 +102,29 @@ export async function verifyGeminiConnection(
   const userApiKey = getStoredUserApiKey() || undefined;
 
   try {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (userApiKey) {
+      headers["x-gemini-api-key"] = userApiKey;
+    }
+
     const response = await fetch("/api/gemini/verify", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ plan, model: targetModel, userApiKey }),
     });
 
-    const data = (await response.json()) as {
-      ok?: boolean;
-      message?: string;
-      suggestedPlan?: GeminiPlan;
-      code?: string;
-    };
+    const { data } = await parseApiResponsePayload(response);
 
     return {
-      ok: Boolean(response.ok && data.ok),
+      ok: Boolean(response.ok && data?.ok),
       message:
-        data.message ||
+        data?.message ||
+        data?.error ||
         (response.ok
           ? `Terhubung ke server AI menggunakan ${targetModel}.`
-          : "Gagal memverifikasi koneksi AI di server."),
-      suggestedPlan: data.suggestedPlan,
-      code: data.code,
+          : getHttpFallbackErrorMessage(response.status, "verify")),
+      suggestedPlan: data?.suggestedPlan,
+      code: data?.code,
     };
   } catch {
     return {
@@ -131,32 +160,57 @@ export async function generateExam(
 
   const userApiKey = getStoredUserApiKey() || undefined;
 
+  // Exclude base64 kop logos from the API request payload to avoid serverless body size limits
+  const inputForServer: ExamInput = input.kopHeader
+    ? {
+        ...input,
+        kopHeader: {
+          ...input.kopHeader,
+          leftLogo: undefined,
+          rightLogo: undefined,
+        },
+      }
+    : input;
+
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (userApiKey) {
+    headers["x-gemini-api-key"] = userApiKey;
+  }
+
   const response = await fetch("/api/gemini/generate", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({
-      input,
+      input: inputForServer,
       plan,
       model: selectedModel,
       userApiKey,
     }),
   });
 
-  let payload: any = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
+  const { data: payload } = await parseApiResponsePayload(response);
 
-  if (!response.ok) {
+  if (!response.ok || !payload) {
     const err: ApiRequestError = new Error(
-      payload?.error || "Gagal menyusun paket soal di server. Silakan coba lagi."
+      payload?.error ||
+        payload?.message ||
+        getHttpFallbackErrorMessage(response.status, "generate")
     );
     err.code = payload?.code;
     err.status = response.status;
     throw err;
   }
 
-  return payload as ExamResult;
+  const result = payload as ExamResult;
+  if (input.kopHeader) {
+    result.input = {
+      ...result.input,
+      kopHeader: {
+        ...result.input?.kopHeader,
+        ...input.kopHeader,
+      },
+    };
+  }
+
+  return result;
 }

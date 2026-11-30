@@ -1,0 +1,11 @@
+{
+  "name": "Super Soal Pintar",
+  "description": "Aplikasi cerdas berbasis AI untuk generate soal ujian sekolah, kisi-kisi, rubrik penilaian, dan kartu soal secara otomatis.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

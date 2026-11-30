@@ -913,6 +913,61 @@ export default function App() {
                   className="w-full h-full object-cover"
                 />
               </div>
+
+              <div className="bg-white p-6 rounded-2xl border border-orange-200 space-y-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 bg-orange-50 border border-orange-200 text-orange-600 rounded-xl flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-semibold text-orange-600 uppercase tracking-wide">
+                      Pengaturan Perangkat
+                    </p>
+                    <h3 className="font-display font-bold text-slate-900 text-base">
+                      Cara Mendapatkan Kode Akses Pribadi (AI Studio)
+                    </h3>
+                  </div>
+                </div>
+
+                <ol className="space-y-2.5 text-sm text-slate-600 leading-relaxed list-decimal list-inside">
+                  <li>
+                    Buka{" "}
+                    <a
+                      href="https://aistudio.google.com/apikey"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold text-green-700 underline underline-offset-2 hover:text-green-800"
+                    >
+                      Google AI Studio (aistudio.google.com/apikey)
+                    </a>{" "}
+                    dan masuk dengan akun Google Anda.
+                  </li>
+                  <li>
+                    Klik tombol <span className="font-semibold text-slate-800">Create API key</span>,
+                    pilih proyek jika diminta, lalu salin kode API Key yang dihasilkan.
+                  </li>
+                  <li>
+                    Buka menu <span className="font-semibold text-slate-800">Pengaturan</span> pada
+                    aplikasi ini, tempelkan API Key ke kolom{" "}
+                    <span className="font-semibold text-slate-800">Kode Akses Pribadi</span>, lalu
+                    klik <span className="font-semibold text-slate-800">Simpan</span>.
+                  </li>
+                  <li>
+                    Kode akses disimpan secara pribadi di browser perangkat masing-masing sehingga
+                    setiap pengguna dapat memakai kuota AI Studio miliknya sendiri.
+                  </li>
+                </ol>
+
+                <button
+                  type="button"
+                  onClick={openSettingsModal}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-orange-500 text-white rounded-xl text-xs font-semibold hover:bg-orange-600 transition-colors"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Buka Pengaturan Kode Akses</span>
+                </button>
+              </div>
+
               <div className="bg-white p-6 rounded-2xl border border-slate-200 space-y-2">
                 <h3 className="font-display font-bold text-slate-900 text-base">
                   Tip Penyusunan Soal Optimal

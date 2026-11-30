@@ -39,7 +39,7 @@ export default function Sidebar({ onNavigate, currentView }: SidebarProps) {
     { id: "kunci", label: "Kunci Jawaban", icon: CheckCircle2 },
     { id: "history", label: "Riwayat Soal", icon: History },
     { id: "guide", label: "Petunjuk Penggunaan", icon: BookOpen },
-    { id: "settings", label: "Pengaturan API", icon: Settings },
+    { id: "settings", label: "Pengaturan AI", icon: Settings },
     { id: "about", label: "Informasi Pengembang", icon: Info },
   ];
 

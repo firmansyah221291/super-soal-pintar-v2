@@ -36,7 +36,8 @@ export interface QuestionConfig {
 
 export interface ExamInput {
   curriculum: Curriculum;
-  teacherName: string;
+  examDate: string;
+  teacherName?: string;
   schoolName: string;
   schoolLevel: string;
   className: string;

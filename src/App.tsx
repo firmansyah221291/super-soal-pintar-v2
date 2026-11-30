@@ -6,8 +6,9 @@ import {
   generateExam,
   GEMINI_MODELS,
   getDefaultModelForPlan,
-  resolveApiKey,
-  verifyGeminiApiKey
+  getStoredUserApiKey,
+  USER_GEMINI_KEY_STORAGE,
+  verifyGeminiConnection
 } from "./lib/gemini";
 import { ExamInput, ExamResult, GeminiModelId, GeminiPlan } from "./types";
 import { cn } from "./lib/utils";
@@ -23,7 +24,7 @@ import {
   Search,
   AlertCircle,
   X,
-  KeyRound,
+  SlidersHorizontal,
   FileText,
   GraduationCap,
   Sparkles,
@@ -78,14 +79,100 @@ function IllustrationFrame({
   );
 }
 
+const EXAM_HISTORY_KEY = "exam_history";
+const ACTIVE_EXAM_ID_KEY = "active_exam_id";
+
+function loadSavedHistory(): ExamResult[] {
+  try {
+    const raw = localStorage.getItem(EXAM_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is ExamResult =>
+        Boolean(item && typeof item === "object" && item.id && item.input && Array.isArray(item.questions))
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveHistorySafely(items: ExamResult[]): boolean {
+  const trySave = (candidate: ExamResult[]) => {
+    localStorage.setItem(EXAM_HISTORY_KEY, JSON.stringify(candidate));
+    return true;
+  };
+
+  try {
+    return trySave(items);
+  } catch {
+    // Fallback 1: compact older entries (keep full data on the newest 3 exams)
+    try {
+      const compacted = items.map((item, idx) =>
+        idx < 3
+          ? item
+          : {
+              ...item,
+              input: {
+                ...item.input,
+                referenceContent: item.input.referenceContent?.slice(0, 1500) || "",
+                kopHeader: item.input.kopHeader
+                  ? { ...item.input.kopHeader, leftLogo: undefined, rightLogo: undefined }
+                  : undefined,
+              },
+            }
+      );
+      return trySave(compacted);
+    } catch {
+      // Fallback 2: trim oldest entries until storage quota succeeds
+      for (let limit = Math.min(items.length - 1, 20); limit >= 1; limit--) {
+        try {
+          const trimmed = items.slice(0, limit).map((item, idx) =>
+            idx === 0
+              ? item
+              : {
+                  ...item,
+                  input: {
+                    ...item.input,
+                    referenceContent: "",
+                    kopHeader: item.input.kopHeader
+                      ? { ...item.input.kopHeader, leftLogo: undefined, rightLogo: undefined }
+                      : undefined,
+                  },
+                }
+          );
+          return trySave(trimmed);
+        } catch {
+          // keep reducing
+        }
+      }
+      return false;
+    }
+  }
+}
+
 export default function App() {
   const [currentView, setCurrentView] = useState("home");
   const [isLoading, setIsLoading] = useState(false);
-  const [examResult, setExamResult] = useState<ExamResult | null>(null);
-  const [history, setHistory] = useState<ExamResult[]>([]);
+  const [history, setHistory] = useState<ExamResult[]>(() => loadSavedHistory());
+  const [examResult, setExamResult] = useState<ExamResult | null>(() => {
+    const initialHistory = loadSavedHistory();
+    if (initialHistory.length === 0) return null;
+    try {
+      const activeId = localStorage.getItem(ACTIVE_EXAM_ID_KEY);
+      if (activeId) {
+        const matched = initialHistory.find((item) => item.id === activeId);
+        if (matched) return matched;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return initialHistory[0];
+  });
   const [historySearch, setHistorySearch] = useState("");
-  const [hasCustomKey, setHasCustomKey] = useState(false);
-  const [manualApiKey, setManualApiKey] = useState("");
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [accessCodeInput, setAccessCodeInput] = useState(() => getStoredUserApiKey());
+  const [hasAccessCode, setHasAccessCode] = useState(() => Boolean(getStoredUserApiKey()));
   const [aiPlan, setAiPlan] = useState<GeminiPlan>(() => {
     const saved = localStorage.getItem("gemini_plan");
     return saved === "paid" ? "paid" : "free";
@@ -134,86 +221,64 @@ export default function App() {
     setKeyVerifyStatus(null);
   };
 
-  // Check if user has selected their own API key or has one in localStorage
-  useEffect(() => {
-    const checkKey = async () => {
-      if (window.aistudio?.hasSelectedApiKey) {
-        const hasKey = await window.aistudio.hasSelectedApiKey();
-        if (hasKey) {
-          setHasCustomKey(true);
-          return;
-        }
-      }
+  const openSettingsModal = () => {
+    setAccessCodeInput(getStoredUserApiKey());
+    setShowSettingsModal(true);
+  };
 
-      const savedKey = localStorage.getItem("gemini_api_key");
-      if (savedKey) {
-        setHasCustomKey(true);
-        setManualApiKey(savedKey);
-      }
-    };
-    checkKey();
-  }, []);
-
-  // Load history from localStorage
-  useEffect(() => {
-    try {
-      const savedHistory = localStorage.getItem("exam_history");
-      if (savedHistory) {
-        setHistory(JSON.parse(savedHistory));
-      }
-    } catch {
-      setHistory([]);
+  const handleNavigate = (view: string) => {
+    if (view === "settings") {
+      openSettingsModal();
+      return;
     }
-  }, []);
+    setCurrentView(view);
+  };
 
-  // Save history to localStorage
+  // Persist history to localStorage whenever it changes
   useEffect(() => {
-    try {
-      localStorage.setItem("exam_history", JSON.stringify(history));
-    } catch {
-      // ignore storage quota overflow
-    }
+    saveHistorySafely(history);
   }, [history]);
 
-  const handleSaveManualKey = () => {
-    if (manualApiKey.trim()) {
-      localStorage.setItem("gemini_api_key", manualApiKey.trim());
-      setHasCustomKey(true);
+  // Persist active exam ID so Hasil Soal remains available across reloads
+  useEffect(() => {
+    try {
+      if (examResult?.id) {
+        localStorage.setItem(ACTIVE_EXAM_ID_KEY, examResult.id);
+      } else {
+        localStorage.removeItem(ACTIVE_EXAM_ID_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [examResult?.id]);
+
+  const handleSaveAccessCode = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const trimmed = accessCodeInput.trim();
+    if (trimmed) {
+      localStorage.setItem(USER_GEMINI_KEY_STORAGE, trimmed);
+      setHasAccessCode(true);
       setKeyVerifyStatus(null);
-      notify("API Key berhasil disimpan di browser Anda.", "success");
+      setShowSettingsModal(false);
+      notify("Kode Akses Pribadi berhasil disimpan.", "success");
     } else {
-      localStorage.removeItem("gemini_api_key");
-      setHasCustomKey(false);
+      localStorage.removeItem(USER_GEMINI_KEY_STORAGE);
+      setHasAccessCode(false);
       setKeyVerifyStatus(null);
-      notify("API Key dihapus dari penyimpanan browser.", "success");
+      setShowSettingsModal(false);
+      notify("Kode Akses Pribadi dihapus dari penyimpanan browser.", "success");
     }
   };
 
-  const handleVerifyKey = async () => {
-    if (manualApiKey.trim()) {
-      localStorage.setItem("gemini_api_key", manualApiKey.trim());
-      setHasCustomKey(true);
-    }
+  const handleVerifyConnection = async () => {
     setIsTestingKey(true);
     setKeyVerifyStatus(null);
     try {
-      const res = await verifyGeminiApiKey(manualApiKey.trim() || undefined, aiPlan, aiModel);
+      const res = await verifyGeminiConnection(aiPlan, aiModel);
       setKeyVerifyStatus(res);
       notify(res.message, res.ok ? "success" : "error");
     } finally {
       setIsTestingKey(false);
-    }
-  };
-
-  const handleSelectKey = async () => {
-    if (window.aistudio?.openSelectKey) {
-      await window.aistudio.openSelectKey();
-      setHasCustomKey(true);
-      setShowQuotaModal(false);
-      notify("API Key AI Studio berhasil dipilih.", "success");
-    } else {
-      setShowQuotaModal(false);
-      setCurrentView("settings");
     }
   };
 
@@ -227,7 +292,11 @@ export default function App() {
         model: activeModel,
       });
       setExamResult(result);
-      setHistory((prev) => [result, ...prev]);
+      setHistory((prev) => {
+        const next = [result, ...prev.filter((item) => item.id !== result.id)];
+        saveHistorySafely(next);
+        return next;
+      });
       setCurrentView("preview");
       notify(
         `Berhasil menyusun ${result.questions.length} soal dengan ${result.aiMeta?.model || activeModel}.`,
@@ -236,16 +305,25 @@ export default function App() {
     } catch (error: any) {
       console.error("Generation failed:", error);
       const errorMsg = error?.message || "";
-      if (errorMsg.includes("429") || errorMsg.includes("RESOURCE_EXHAUSTED")) {
+      const errorCode = error?.code || "";
+      if (
+        errorCode === "RESOURCE_EXHAUSTED" ||
+        errorMsg.includes("429") ||
+        errorMsg.includes("RESOURCE_EXHAUSTED")
+      ) {
         setShowQuotaModal(true);
-      } else if (errorMsg.includes("API_KEY_INVALID") || errorMsg.includes("403")) {
-        notify("API Key Gemini tidak valid atau ditolak. Periksa di Pengaturan API.", "error");
-        setCurrentView("settings");
-      } else {
+      } else if (
+        errorCode === "SERVER_API_KEY_MISSING" ||
+        errorCode === "PERMISSION_DENIED" ||
+        errorMsg.includes("API_KEY_INVALID") ||
+        errorMsg.includes("403")
+      ) {
         notify(
-          errorMsg || "Gagal membuat soal. Periksa API Key atau koneksi Anda.",
+          errorMsg || "Koneksi AI server ditolak. Periksa GEMINI_API_KEY di Settings > Secrets.",
           "error"
         );
+      } else {
+        notify(errorMsg || "Gagal membuat soal. Silakan coba lagi.", "error");
       }
     } finally {
       setIsLoading(false);
@@ -254,14 +332,23 @@ export default function App() {
 
   const handleUpdateExamResult = (updated: ExamResult) => {
     setExamResult(updated);
-    setHistory((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    setHistory((prev) => {
+      const exists = prev.some((item) => item.id === updated.id);
+      const next = exists
+        ? prev.map((item) => (item.id === updated.id ? updated : item))
+        : [updated, ...prev];
+      saveHistorySafely(next);
+      return next;
+    });
   };
 
   const handleDeleteHistoryItem = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    setHistory((prev) => prev.filter((item) => item.id !== id));
+    const remaining = history.filter((item) => item.id !== id);
+    setHistory(remaining);
+    saveHistorySafely(remaining);
     if (examResult?.id === id) {
-      setExamResult(null);
+      setExamResult(remaining[0] || null);
     }
     notify("Riwayat soal dihapus.", "success");
   };
@@ -269,11 +356,10 @@ export default function App() {
   const filteredHistory = history.filter((item) => {
     const q = historySearch.trim().toLowerCase();
     if (!q) return true;
-    return (
-      item.input.subject.toLowerCase().includes(q) ||
-      item.input.topic.toLowerCase().includes(q) ||
-      item.input.className.toLowerCase().includes(q)
-    );
+    const subject = (item.input?.subject || "").toLowerCase();
+    const topic = (item.input?.topic || "").toLowerCase();
+    const className = (item.input?.className || "").toLowerCase();
+    return subject.includes(q) || topic.includes(q) || className.includes(q);
   });
 
   const renderView = () => {
@@ -544,8 +630,7 @@ export default function App() {
               aiModel={aiModel}
               onChangeAiPlan={handleChangeAiPlan}
               onChangeAiModel={handleChangeAiModel}
-              onOpenSettings={() => setCurrentView("settings")}
-              hasApiKey={Boolean(resolveApiKey(manualApiKey)) || hasCustomKey}
+              onOpenSettings={openSettingsModal}
             />
           </div>
         );
@@ -690,28 +775,44 @@ export default function App() {
               </div>
             ) : (
               <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100 overflow-hidden">
-                {filteredHistory.map((item) => (
+                {filteredHistory.map((item) => {
+                  const isActive = examResult?.id === item.id;
+                  const subject = item.input?.subject || "Mata Pelajaran";
+                  const topic = item.input?.topic || "Paket Soal";
+                  const className = item.input?.className || "-";
+                  const questionCount = item.questions?.length || 0;
+                  return (
                   <div
                     key={item.id}
                     onClick={() => {
                       setExamResult(item);
                       setCurrentView("preview");
                     }}
-                    className="p-5 hover:bg-slate-50 transition-colors cursor-pointer flex items-center justify-between gap-4 group"
+                    className={cn(
+                      "p-5 hover:bg-slate-50 transition-colors cursor-pointer flex items-center justify-between gap-4 group",
+                      isActive && "bg-green-50/40"
+                    )}
                   >
                     <div className="flex items-center gap-4 min-w-0">
                       <div className="w-11 h-11 bg-green-50 border border-green-200 rounded-xl flex items-center justify-center text-green-700 font-display font-bold text-lg shrink-0">
-                        {item.input.subject.charAt(0).toUpperCase() || "S"}
+                        {subject.charAt(0).toUpperCase() || "S"}
                       </div>
                       <div className="min-w-0">
-                        <h3 className="font-semibold text-slate-900 group-hover:text-green-700 transition-colors truncate">
-                          {item.input.subject} — {item.input.topic}
-                        </h3>
+                        <div className="flex items-center gap-2">
+                          <h3 className="font-semibold text-slate-900 group-hover:text-green-700 transition-colors truncate">
+                            {subject} — {topic}
+                          </h3>
+                          {isActive && (
+                            <span className="text-[11px] font-semibold text-green-700 shrink-0">
+                              · Aktif
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
                           {new Date(item.timestamp).toLocaleDateString("id-ID", {
                             dateStyle: "long",
                           })}{" "}
-                          · Kelas {item.input.className} · {item.questions.length} Soal
+                          · Kelas {className} · {questionCount} Soal
                         </p>
                       </div>
                     </div>
@@ -727,7 +828,8 @@ export default function App() {
                       <ArrowRight className="w-4 h-4 text-slate-300 group-hover:text-green-600 transition-colors" />
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -751,7 +853,7 @@ export default function App() {
                   {
                     step: "01",
                     title: "Pilih Kurikulum & Identitas",
-                    desc: "Masukkan nama guru, sekolah, jenjang, kelas/fase, mata pelajaran, dan topik materi sesuai kebutuhan.",
+                    desc: "Masukkan tanggal ujian, sekolah, jenjang, kelas/fase, mata pelajaran, dan topik materi sesuai kebutuhan.",
                   },
                   {
                     step: "02",
@@ -896,14 +998,14 @@ export default function App() {
             <div className="bg-white p-6 sm:p-8 rounded-2xl border border-slate-200 space-y-6">
               <div className="border-b border-slate-100 pb-4 flex items-center gap-3">
                 <div className="w-9 h-9 bg-orange-50 text-orange-600 rounded-lg flex items-center justify-center shrink-0">
-                  <KeyRound className="w-5 h-5" />
+                  <SlidersHorizontal className="w-5 h-5" />
                 </div>
                 <div>
                   <h1 className="font-display text-2xl font-bold text-slate-900">
-                    Pengaturan API & Paket Gemini
+                    Pengaturan Model & Layanan AI
                   </h1>
                   <p className="text-xs text-slate-500">
-                    Sesuaikan model Gemini terbaru dengan paket API Key Anda (Free Plan atau Langganan)
+                    Pilih paket dan model Gemini terbaru yang dijalankan langsung melalui server aplikasi
                   </p>
                 </div>
               </div>
@@ -911,7 +1013,7 @@ export default function App() {
               {/* Plan Selection */}
               <div className="space-y-3">
                 <label className="block text-sm font-semibold text-slate-800">
-                  1. Pilih Paket API Key Gemini
+                  1. Pilih Paket Model Gemini
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button
@@ -933,7 +1035,7 @@ export default function App() {
                       )}
                     </div>
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      Menggunakan Gemini 4 Hydrogen atau Gemini 3.1 Flash Lite yang kompatibel dengan kuota gratis Google AI Studio.
+                      Menggunakan Gemini 4 Hydrogen atau Gemini 3.1 Flash Lite untuk pembuatan paket soal yang cepat dan hemat kuota.
                     </p>
                   </button>
 
@@ -956,7 +1058,7 @@ export default function App() {
                       )}
                     </div>
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      Membuka Gemini 4 Neon, Argon & Carbon dengan penalaran mendalam untuk soal STEM dan HOTS (memerlukan billing aktif).
+                      Membuka Gemini 4 Neon, Argon & Carbon dengan penalaran mendalam untuk soal STEM dan HOTS (memerlukan billing aktif pada Secrets server).
                     </p>
                   </button>
                 </div>
@@ -1000,73 +1102,30 @@ export default function App() {
                 </div>
               </div>
 
-              {/* API Key Input & Verification */}
+              {/* Status & Verification */}
               <div className="p-5 bg-slate-50 rounded-xl border border-slate-200 space-y-4">
-                <div className="space-y-1">
-                  <p className="text-sm font-semibold text-slate-800">
-                    3. API Key Google Gemini
-                  </p>
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    Dapatkan API Key melalui{" "}
-                    <a
-                      href="https://aistudio.google.com/app/apikey"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-green-700 underline font-semibold"
-                    >
-                      Google AI Studio
-                    </a>
-                    . Aplikasi dapat berjalan langsung dengan key pribadi Anda (termasuk saat deploy ke Netlify).
-                  </p>
-                </div>
-
-                {window.aistudio?.openSelectKey && (
-                  <button
-                    type="button"
-                    onClick={handleSelectKey}
-                    className={cn(
-                      "w-full py-2.5 px-4 rounded-xl font-semibold text-sm transition-colors flex items-center justify-center gap-2",
-                      hasCustomKey
-                        ? "bg-green-600 text-white hover:bg-green-700"
-                        : "bg-slate-900 text-white hover:bg-slate-800"
-                    )}
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>
-                      {hasCustomKey
-                        ? "API Key AI Studio Aktif"
-                        : "Pilih API Key via AI Studio"}
-                    </span>
-                  </button>
-                )}
-
-                <div className="space-y-2 pt-1">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Input API Key Manual (Disimpan di Browser)
-                  </label>
-                  <div className="flex flex-col sm:flex-row gap-2.5">
-                    <input
-                      type="password"
-                      className="flex-1 px-3.5 py-2.5 rounded-xl bg-white border border-orange-300 hover:border-orange-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 outline-none transition-colors text-sm"
-                      placeholder="AIzaSy..."
-                      value={manualApiKey}
-                      onChange={(e) => {
-                        setManualApiKey(e.target.value);
-                        setKeyVerifyStatus(null);
-                      }}
-                    />
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-slate-800">
+                      3. Kode Akses Pribadi & Uji Koneksi
+                    </p>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      Kelola Kode Akses Pribadi Anda dan pastikan model dapat terhubung.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={handleSaveManualKey}
+                      onClick={openSettingsModal}
                       className="px-4 py-2.5 bg-orange-500 text-white rounded-xl font-semibold hover:bg-orange-600 transition-colors text-sm whitespace-nowrap shrink-0"
                     >
-                      Simpan
+                      Atur Kode Akses
                     </button>
                     <button
                       type="button"
                       disabled={isTestingKey}
-                      onClick={handleVerifyKey}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-white border border-slate-300 text-slate-800 rounded-xl font-semibold hover:bg-slate-100 disabled:opacity-60 transition-colors text-sm whitespace-nowrap shrink-0"
+                      onClick={handleVerifyConnection}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-white border border-orange-300 hover:border-orange-500 text-slate-800 rounded-xl font-semibold hover:bg-orange-50/40 disabled:opacity-60 transition-colors text-sm whitespace-nowrap shrink-0"
                     >
                       <ShieldCheck className="w-4 h-4 text-green-600" />
                       <span>{isTestingKey ? "Menguji..." : "Uji Koneksi"}</span>
@@ -1096,10 +1155,25 @@ export default function App() {
                   </div>
                 )}
 
-                {hasCustomKey && !keyVerifyStatus && (
-                  <div className="flex items-center gap-2 text-xs font-semibold text-green-700 bg-green-50 border border-green-200 rounded-lg px-3 py-2">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>Status: API Key kustom terpasang ({aiPlan === "paid" ? "Langganan" : "Free Plan"} · {aiModel}).</span>
+                {!keyVerifyStatus && (
+                  <div
+                    className={cn(
+                      "flex items-center gap-2 text-xs font-semibold rounded-lg px-3 py-2 border",
+                      hasAccessCode
+                        ? "text-green-700 bg-green-50 border-green-200"
+                        : "text-orange-800 bg-orange-50 border-orange-200"
+                    )}
+                  >
+                    {hasAccessCode ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>
+                      {hasAccessCode
+                        ? `Kode Akses Pribadi tersimpan (${aiPlan === "paid" ? "Langganan" : "Free Plan"} · ${aiModel}).`
+                        : "Kode Akses Pribadi belum diisi. Klik Atur Kode Akses untuk memasukkannya."}
+                    </span>
                   </div>
                 )}
               </div>
@@ -1114,7 +1188,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 font-sans selection:bg-green-100 selection:text-green-900">
-      <Sidebar onNavigate={setCurrentView} currentView={currentView} />
+      <Sidebar onNavigate={handleNavigate} currentView={currentView} />
 
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
         <AnimatePresence mode="wait">
@@ -1150,10 +1224,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setCurrentView("settings")}
+              onClick={openSettingsModal}
               className="hover:text-slate-900 transition-colors"
             >
-              Pengaturan API
+              Pengaturan AI
             </button>
             <button
               type="button"
@@ -1225,11 +1299,12 @@ export default function App() {
                 </div>
                 <div className="space-y-1">
                   <h2 className="font-display text-lg font-bold text-slate-900">
-                    Kuota AI Gratis Telah Habis
+                    Kuota Permintaan AI Sedang Penuh
                   </h2>
                   <p className="text-sm text-slate-600 leading-relaxed">
-                    Gunakan API Key Google Gemini Anda sendiri melalui Pengaturan agar
-                    dapat terus menyusun soal tanpa batas.
+                    {aiPlan === "paid"
+                      ? "Model berbayar memerlukan Kode Akses Pribadi dengan kuota/billing aktif, atau Anda dapat beralih ke Free Plan."
+                      : "Batas permintaan sementara tercapai. Silakan coba beberapa saat lagi atau perbarui Kode Akses Pribadi Anda di Pengaturan."}
                   </p>
                 </div>
               </div>
@@ -1244,13 +1319,97 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={handleSelectKey}
+                  onClick={() => {
+                    if (aiPlan === "paid") {
+                      handleChangeAiPlan("free");
+                    } else {
+                      handleChangeAiModel("gemini-3.1-flash-lite");
+                    }
+                    setShowQuotaModal(false);
+                    openSettingsModal();
+                  }}
                   className="px-4 py-2 rounded-lg bg-green-600 text-white text-sm font-semibold hover:bg-green-700 transition-colors"
                 >
-                  Atur API Key
+                  {aiPlan === "paid" ? "Gunakan Free Plan" : "Buka Pengaturan"}
                 </button>
               </div>
             </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Simple Settings Modal for Kode Akses Pribadi */}
+      <AnimatePresence>
+        {showSettingsModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setShowSettingsModal(false)}
+            className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4 print:hidden"
+          >
+            <motion.form
+              onSubmit={handleSaveAccessCode}
+              onClick={(e) => e.stopPropagation()}
+              initial={{ scale: 0.96, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.96, opacity: 0 }}
+              transition={{ duration: 0.15 }}
+              className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-5 shadow-xl"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
+                    <SlidersHorizontal className="w-4 h-4" />
+                  </div>
+                  <h2 className="font-display text-lg font-bold text-slate-900">
+                    Pengaturan (Settings)
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSettingsModal(false)}
+                  aria-label="Tutup pengaturan"
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <label
+                  htmlFor="kode-akses-pribadi"
+                  className="block text-sm font-semibold text-slate-800"
+                >
+                  Kode Akses Pribadi
+                </label>
+                <input
+                  id="kode-akses-pribadi"
+                  type="password"
+                  autoFocus
+                  value={accessCodeInput}
+                  onChange={(e) => setAccessCodeInput(e.target.value)}
+                  placeholder="Masukkan Kode Akses Pribadi"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-orange-300 text-slate-900 placeholder:text-slate-400 hover:border-orange-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 outline-none transition-colors text-sm"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowSettingsModal(false)}
+                  className="px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2.5 rounded-xl bg-green-600 text-white text-sm font-semibold hover:bg-green-700 transition-colors"
+                >
+                  Simpan
+                </button>
+              </div>
+            </motion.form>
           </motion.div>
         )}
       </AnimatePresence>

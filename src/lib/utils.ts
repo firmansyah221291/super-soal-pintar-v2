@@ -5,6 +5,20 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+export function formatExamDate(dateStr?: string): string {
+  if (!dateStr) return "-";
+  const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (match) {
+    const [, year, month, day] = match;
+    return `${day}/${month}/${year}`;
+  }
+  return dateStr;
+}
+
+export function stripOptionPrefix(optionText: string): string {
+  return optionText.replace(/^\s*[a-zA-Z][.)]\s+/, "").trim();
+}
+
 export function processLogoImage(file: File, maxDimension = 320): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

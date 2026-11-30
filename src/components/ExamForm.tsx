@@ -5,7 +5,7 @@ import {
   Upload,
   BrainCircuit,
   School,
-  User,
+  Calendar,
   BookOpen,
   BarChart3,
   ListChecks,
@@ -15,7 +15,7 @@ import {
   Image as ImageIcon,
   FileBadge,
   Sparkles,
-  KeyRound,
+  Settings,
   RotateCcw
 } from "lucide-react";
 import {
@@ -28,7 +28,7 @@ import {
   KopHeaderConfig
 } from "../types";
 import { GEMINI_MODELS, getDefaultModelForPlan } from "../lib/gemini";
-import { cn, processLogoImage } from "../lib/utils";
+import { cn, formatExamDate, processLogoImage } from "../lib/utils";
 
 interface ExamFormProps {
   onSubmit: (data: ExamInput) => void;
@@ -38,7 +38,6 @@ interface ExamFormProps {
   onChangeAiPlan: (plan: GeminiPlan) => void;
   onChangeAiModel: (model: GeminiModelId) => void;
   onOpenSettings: () => void;
-  hasApiKey: boolean;
 }
 
 const COGNITIVE_LABELS: Record<CognitiveLevel, string> = {
@@ -68,7 +67,6 @@ export default function ExamForm({
   onChangeAiPlan,
   onChangeAiModel,
   onOpenSettings,
-  hasApiKey,
 }: ExamFormProps) {
   const [formData, setFormData] = useState<ExamInput>(() => {
     let savedKop = DEFAULT_KOP;
@@ -81,9 +79,11 @@ export default function ExamForm({
       savedKop = DEFAULT_KOP;
     }
 
+    const todayIso = new Date().toISOString().split("T")[0];
+
     return {
       curriculum: "kurikulum merdeka",
-      teacherName: "",
+      examDate: todayIso,
       schoolName: "",
       schoolLevel: "",
       className: "",
@@ -314,18 +314,23 @@ export default function ExamForm({
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-sm font-medium text-slate-700">
-                Nama Guru Penyusun
-              </label>
+              <div className="flex items-center justify-between">
+                <label className="block text-sm font-medium text-slate-700">
+                  Tanggal Ujian
+                </label>
+                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  {formatExamDate(formData.examDate)}
+                </span>
+              </div>
               <div className="relative">
-                <User className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+                <Calendar className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
                 <input
                   required
-                  className={cn(inputBaseClass, "pl-10")}
-                  placeholder="Contoh: Achmad Firmansyah, S.Pd"
-                  value={formData.teacherName}
+                  type="date"
+                  className={cn(inputBaseClass, "pl-10 font-mono tabular-nums")}
+                  value={formData.examDate}
                   onChange={(e) =>
-                    setFormData({ ...formData, teacherName: e.target.value })
+                    setFormData({ ...formData, examDate: e.target.value })
                   }
                 />
               </div>
@@ -686,6 +691,68 @@ export default function ExamForm({
                   )}
                 </div>
               </div>
+
+              {/* Tabel Identitas Ujian & Siswa di Bawah Kop */}
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full border-collapse border border-slate-800 text-[10px] text-slate-800">
+                  <tbody>
+                    <tr>
+                      <td className="border border-slate-400 px-2 py-1 font-semibold bg-slate-50 w-[18%]">
+                        Mata Pelajaran
+                      </td>
+                      <td className="border border-slate-400 px-2 py-1 w-[32%]">
+                        {formData.subject || "-"}
+                      </td>
+                      <td className="border border-slate-400 px-2 py-1 font-semibold bg-slate-50 w-[18%]">
+                        Nama Lengkap Siswa
+                      </td>
+                      <td className="border border-slate-400 px-2 py-1 w-[32%] text-slate-400">
+                        ........................................
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-400 px-2 py-1 font-semibold bg-slate-50">
+                        Tanggal Ujian
+                      </td>
+                      <td className="border border-slate-400 px-2 py-1 font-mono tabular-nums">
+                        {formatExamDate(formData.examDate)}
+                      </td>
+                      <td className="border border-slate-400 px-2 py-1 font-semibold bg-slate-50">
+                        NISN / Absen
+                      </td>
+                      <td className="border border-slate-400 px-2 py-1 text-slate-400">
+                        ........................................
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-400 px-2 py-1 font-semibold bg-slate-50">
+                        Waktu
+                      </td>
+                      <td className="border border-slate-400 px-2 py-1">
+                        {kop.examDuration || "90 Menit"}
+                      </td>
+                      <td className="border border-slate-400 px-2 py-1 font-semibold bg-slate-50">
+                        Kelas
+                      </td>
+                      <td className="border border-slate-400 px-2 py-1">
+                        {formData.className || "-"}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="border border-slate-400 px-2 py-1 font-semibold bg-slate-50">
+                        Kurikulum / Materi
+                      </td>
+                      <td className="border border-slate-400 px-2 py-1 capitalize">
+                        {formData.curriculum} / {formData.topic || "-"}
+                      </td>
+                      <td className="border border-slate-400 px-2 py-1 font-semibold bg-slate-50">
+                        Nilai
+                      </td>
+                      <td className="border border-slate-400 px-2 py-1" />
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </section>
@@ -1010,8 +1077,8 @@ export default function ExamForm({
               onClick={onOpenSettings}
               className="inline-flex items-center gap-1 text-xs font-semibold text-orange-600 hover:underline"
             >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span>{hasApiKey ? "Ubah Key" : "Isi API Key"}</span>
+              <Settings className="w-3.5 h-3.5" />
+              <span>Pengaturan AI</span>
             </button>
           </div>
 

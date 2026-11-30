@@ -5,7 +5,7 @@ import {
   FileText, FileBadge, Upload, X
 } from "lucide-react";
 import { ExamResult, KopHeaderConfig, Question } from "../types";
-import { cn, processLogoImage } from "../lib/utils";
+import { cn, formatExamDate, processLogoImage, stripOptionPrefix } from "../lib/utils";
 import html2canvas from "html2canvas";
 import jsPDF from "jspdf";
 import { saveAs } from "file-saver";
@@ -179,8 +179,8 @@ export default function ExamPreview({
       id: crypto.randomUUID(),
       type: "pilihan ganda",
       text: "Tuliskan soal baru di sini...",
-      options: ["Opsi A", "Opsi B", "Opsi C", "Opsi D"],
-      correctAnswer: "A",
+      options: ["Opsi a", "Opsi b", "Opsi c", "Opsi d"],
+      correctAnswer: "a",
       cognitiveLevel: "c1",
       difficulty: "mudah"
     };
@@ -234,17 +234,19 @@ export default function ExamPreview({
     const input = document.createElement("input");
     input.type = "file";
     input.accept = "image/*";
-    input.onchange = (e: any) => {
-      const file = e.target.files[0];
-      if (file) {
-        const reader = new FileReader();
-        reader.onload = (re) => {
-          const updatedQuestions = result.questions.map(q => 
-            q.id === id ? { ...q, image: re.target?.result as string } : q
-          );
-          onUpdate({ ...result, questions: updatedQuestions });
-        };
-        reader.readAsDataURL(file);
+    input.onchange = async (e: Event) => {
+      const target = e.target as HTMLInputElement;
+      const file = target.files?.[0];
+      if (!file) return;
+      try {
+        const compressedImage = await processLogoImage(file, 900);
+        const updatedQuestions = result.questions.map((q) =>
+          q.id === id ? { ...q, image: compressedImage } : q
+        );
+        onUpdate({ ...result, questions: updatedQuestions });
+        onNotify?.("Gambar soal berhasil ditambahkan.", "success");
+      } catch {
+        onNotify?.("Gagal memproses gambar soal.", "error");
       }
     };
     input.click();
@@ -287,33 +289,48 @@ export default function ExamPreview({
         logging: false,
         backgroundColor: "#ffffff",
         onclone: (clonedDoc) => {
+          clonedDoc
+            .querySelectorAll('[data-pdf-hide="true"], .print\\:hidden')
+            .forEach((node) => {
+              (node as HTMLElement).style.display = "none";
+            });
+
+          const view = clonedDoc.defaultView || window;
           // Fix for html2canvas not supporting oklch colors (Tailwind v4 default)
           const allElements = Array.from(clonedDoc.getElementsByTagName("*")) as HTMLElement[];
           allElements.forEach(el => {
-            const style = window.getComputedStyle(el);
+            const style = view.getComputedStyle(el);
             
-            // html2canvas fails on oklch. We replace them with computed RGB values.
-            // getComputedStyle usually returns rgb/rgba even if the source is oklch.
             if (style.color.includes("oklch")) {
               el.style.color = "rgb(0, 0, 0)";
+            } else {
+              el.style.color = style.color;
             }
             if (style.backgroundColor.includes("oklch")) {
               el.style.backgroundColor = "rgb(255, 255, 255)";
+            } else {
+              el.style.backgroundColor = style.backgroundColor;
             }
             if (style.borderColor.includes("oklch")) {
               el.style.borderColor = "rgb(200, 200, 200)";
+            } else {
+              el.style.borderColor = style.borderColor;
             }
-            
-            // Also check for box-shadow which often contains oklch in Tailwind v4
             if (style.boxShadow.includes("oklch")) {
               el.style.boxShadow = "none";
             }
-
-            // Force computed styles to inline styles to ensure html2canvas sees them as RGB
-            el.style.color = style.color;
-            el.style.backgroundColor = style.backgroundColor;
-            el.style.borderColor = style.borderColor;
           });
+
+          const clonedPreview = clonedDoc.getElementById("a4-preview");
+          if (clonedPreview) {
+            clonedPreview.style.border = "none";
+            clonedPreview.style.borderRadius = "0";
+            clonedPreview.style.boxShadow = "none";
+            clonedPreview.style.width = "210mm";
+            clonedPreview.style.maxWidth = "210mm";
+            clonedPreview.style.minHeight = "auto";
+            clonedPreview.style.padding = "14mm 16mm";
+          }
         }
       });
       
@@ -326,14 +343,14 @@ export default function ExamPreview({
       const imgWidth = pdfWidth;
       const imgHeight = (imgProps.height * imgWidth) / imgProps.width;
       
-      // Handle multi-page PDF if content is long
+      // Handle multi-page PDF if content exceeds one A4 page (with 2mm tolerance)
       let heightLeft = imgHeight;
       let position = 0;
       
       pdf.addImage(imgData, "JPEG", 0, position, imgWidth, imgHeight);
       heightLeft -= pdfHeight;
       
-      while (heightLeft >= 0) {
+      while (heightLeft > 2) {
         position = heightLeft - imgHeight;
         pdf.addPage();
         pdf.addImage(imgData, "JPEG", 0, position, imgWidth, imgHeight);
@@ -500,60 +517,121 @@ export default function ExamPreview({
         ],
       });
 
+      const thinBlackBorder = { style: BorderStyle.SINGLE, size: 4, color: "000000" };
+      const identityCellBorders = {
+        top: thinBlackBorder,
+        bottom: thinBlackBorder,
+        left: thinBlackBorder,
+        right: thinBlackBorder,
+      };
+
+      const makeIdentityLabelCell = (label: string, widthPct: number) =>
+        new TableCell({
+          width: { size: widthPct, type: WidthType.PERCENTAGE },
+          borders: identityCellBorders,
+          shading: { fill: "F3F4F6" },
+          margins: { top: 45, bottom: 45, left: 90, right: 90 },
+          verticalAlign: VerticalAlign.CENTER,
+          children: [
+            new Paragraph({
+              spacing: { line: 240, before: 0, after: 0 },
+              children: [new TextRun({ text: label, bold: true, size: 19 })],
+            }),
+          ],
+        });
+
+      const makeIdentityValueCell = (value: string, widthPct: number) =>
+        new TableCell({
+          width: { size: widthPct, type: WidthType.PERCENTAGE },
+          borders: identityCellBorders,
+          margins: { top: 45, bottom: 45, left: 90, right: 90 },
+          verticalAlign: VerticalAlign.CENTER,
+          children: [
+            new Paragraph({
+              spacing: { line: 240, before: 0, after: 0 },
+              children: [new TextRun({ text: value, size: 19 })],
+            }),
+          ],
+        });
+
+      const identityTable = new Table({
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        rows: [
+          new TableRow({
+            children: [
+              makeIdentityLabelCell("Mata Pelajaran", 19),
+              makeIdentityValueCell(result.input.subject || "-", 31),
+              makeIdentityLabelCell("Nama Lengkap Siswa", 20),
+              makeIdentityValueCell("........................................", 30),
+            ],
+          }),
+          new TableRow({
+            children: [
+              makeIdentityLabelCell("Tanggal Ujian", 19),
+              makeIdentityValueCell(formatExamDate(result.input.examDate), 31),
+              makeIdentityLabelCell("NISN / Absen", 20),
+              makeIdentityValueCell("........................................", 30),
+            ],
+          }),
+          new TableRow({
+            children: [
+              makeIdentityLabelCell("Waktu", 19),
+              makeIdentityValueCell(kop.examDuration || "90 Menit", 31),
+              makeIdentityLabelCell("Kelas", 20),
+              makeIdentityValueCell(result.input.className || "-", 30),
+            ],
+          }),
+          new TableRow({
+            children: [
+              makeIdentityLabelCell("Kurikulum / Materi", 19),
+              makeIdentityValueCell(`${result.input.curriculum} / ${result.input.topic}`, 31),
+              makeIdentityLabelCell("Nilai", 20),
+              makeIdentityValueCell("", 30),
+            ],
+          }),
+        ],
+      });
+
       let children: any[] = [
         kopTable,
-        new Paragraph({
-          children: [
-            new TextRun({ text: `Mata Pelajaran: ${result.input.subject}   |   Nama Guru: ${result.input.teacherName}`, size: 21 }),
-          ],
-          spacing: { before: 240 },
-        }),
-        new Paragraph({
-          children: [
-            new TextRun({ text: `Kelas / Fase: ${result.input.className} / ${result.input.phase}   |   Waktu: ${kop.examDuration || "90 Menit"}`, size: 21 }),
-          ],
-        }),
-        new Paragraph({
-          children: [
-            new TextRun({ text: `Kurikulum: ${result.input.curriculum}   |   Topik: ${result.input.topic}`, size: 21 }),
-          ],
-          spacing: { after: 320 },
-        }),
+        new Paragraph({ spacing: { before: 80, after: 0 }, children: [] }),
+        identityTable,
+        new Paragraph({ spacing: { before: 0, after: 160 }, children: [] }),
       ];
 
       if (activeTab === "soal") {
         children.push(
           new Paragraph({
-            children: [new TextRun({ text: "I. SOAL UJIAN", bold: true, size: 28 })],
-            spacing: { after: 200 },
+            children: [new TextRun({ text: "I. SOAL UJIAN", bold: true, size: 24 })],
+            spacing: { line: 240, after: 120 },
           }),
           ...result.questions.flatMap((q, i) => {
-            const questionParagraphs = [
+            const questionBlocks: any[] = [
               new Paragraph({
                 children: [
-                  new TextRun({ text: `${i + 1}. ${q.text}`, size: 24 }),
+                  new TextRun({ text: `${i + 1}. ${q.text}`, size: 22 }),
                 ],
-                spacing: { before: 200 },
-              })
+                spacing: { line: 240, before: 90, after: 30 },
+              }),
             ];
 
             // Add image if exists
             if (q.image) {
               try {
                 const imageBytes = base64ToUint8Array(q.image);
-                questionParagraphs.push(
+                questionBlocks.push(
                   new Paragraph({
                     children: [
                       new ImageRun({
                         data: imageBytes,
                         transformation: {
-                          width: 400,
-                          height: 250,
+                          width: 360,
+                          height: 220,
                         },
                       } as any),
                     ],
                     alignment: AlignmentType.CENTER,
-                    spacing: { before: 200, after: 200 },
+                    spacing: { before: 80, after: 80 },
                   })
                 );
               } catch (e) {
@@ -561,21 +639,132 @@ export default function ExamPreview({
               }
             }
 
-            // Add options
-            if (q.options) {
-              q.options.forEach((opt, optIdx) => {
-                questionParagraphs.push(
-                  new Paragraph({
-                    children: [
-                      new TextRun({ text: `   ${String.fromCharCode(65 + optIdx)}. ${opt}`, size: 22 }),
+            // Add options with lowercase labels (a, b, c, d) and paper-saving side-by-side layout
+            if (q.options && q.options.length > 0) {
+              const cleanedOpts = q.options.map((opt) => stripOptionPrefix(opt));
+              const maxOptLen = Math.max(...cleanedOpts.map((o) => o.length), 0);
+
+              if (cleanedOpts.length <= 5 && maxOptLen <= 18) {
+                const optWidth = Math.floor(96 / cleanedOpts.length);
+                const spacerWidth = 100 - optWidth * cleanedOpts.length;
+                questionBlocks.push(
+                  new Table({
+                    width: { size: 100, type: WidthType.PERCENTAGE },
+                    borders: {
+                      top: noBorder,
+                      bottom: noBorder,
+                      left: noBorder,
+                      right: noBorder,
+                      insideHorizontal: noBorder,
+                      insideVertical: noBorder,
+                    },
+                    rows: [
+                      new TableRow({
+                        children: [
+                          new TableCell({
+                            width: { size: spacerWidth, type: WidthType.PERCENTAGE },
+                            borders: borderlessCellBorders,
+                            children: [new Paragraph({ spacing: { line: 240, before: 0, after: 0 }, children: [] })],
+                          }),
+                          ...cleanedOpts.map((opt, optIdx) =>
+                            new TableCell({
+                              width: { size: optWidth, type: WidthType.PERCENTAGE },
+                              borders: borderlessCellBorders,
+                              margins: { top: 10, bottom: 20, left: 20, right: 40 },
+                              children: [
+                                new Paragraph({
+                                  spacing: { line: 240, before: 0, after: 0 },
+                                  children: [
+                                    new TextRun({ text: `${String.fromCharCode(97 + optIdx)}. `, bold: true, size: 21 }),
+                                    new TextRun({ text: opt, size: 21 }),
+                                  ],
+                                }),
+                              ],
+                            })
+                          ),
+                        ],
+                      }),
                     ],
-                    indent: { left: 720 },
                   })
                 );
-              });
+              } else if (maxOptLen <= 42) {
+                const pairRows: TableRow[] = [];
+                for (let idx = 0; idx < cleanedOpts.length; idx += 2) {
+                  const leftOpt = cleanedOpts[idx];
+                  const rightOpt = cleanedOpts[idx + 1];
+                  pairRows.push(
+                    new TableRow({
+                      children: [
+                        new TableCell({
+                          width: { size: 4, type: WidthType.PERCENTAGE },
+                          borders: borderlessCellBorders,
+                          children: [new Paragraph({ spacing: { line: 240, before: 0, after: 0 }, children: [] })],
+                        }),
+                        new TableCell({
+                          width: { size: 48, type: WidthType.PERCENTAGE },
+                          borders: borderlessCellBorders,
+                          margins: { top: 10, bottom: 15, left: 20, right: 60 },
+                          children: [
+                            new Paragraph({
+                              spacing: { line: 240, before: 0, after: 0 },
+                              children: [
+                                new TextRun({ text: `${String.fromCharCode(97 + idx)}. `, bold: true, size: 21 }),
+                                new TextRun({ text: leftOpt, size: 21 }),
+                              ],
+                            }),
+                          ],
+                        }),
+                        new TableCell({
+                          width: { size: 48, type: WidthType.PERCENTAGE },
+                          borders: borderlessCellBorders,
+                          margins: { top: 10, bottom: 15, left: 20, right: 40 },
+                          children: rightOpt !== undefined
+                            ? [
+                                new Paragraph({
+                                  spacing: { line: 240, before: 0, after: 0 },
+                                  children: [
+                                    new TextRun({ text: `${String.fromCharCode(97 + idx + 1)}. `, bold: true, size: 21 }),
+                                    new TextRun({ text: rightOpt, size: 21 }),
+                                  ],
+                                }),
+                              ]
+                            : [new Paragraph({ spacing: { line: 240, before: 0, after: 0 }, children: [] })],
+                        }),
+                      ],
+                    })
+                  );
+                }
+                questionBlocks.push(
+                  new Table({
+                    width: { size: 100, type: WidthType.PERCENTAGE },
+                    borders: {
+                      top: noBorder,
+                      bottom: noBorder,
+                      left: noBorder,
+                      right: noBorder,
+                      insideHorizontal: noBorder,
+                      insideVertical: noBorder,
+                    },
+                    rows: pairRows,
+                  })
+                );
+              } else {
+                cleanedOpts.forEach((opt, optIdx) => {
+                  questionBlocks.push(
+                    new Paragraph({
+                      children: [
+                        new TextRun({ text: `${String.fromCharCode(97 + optIdx)}. `, bold: true, size: 21 }),
+                        new TextRun({ text: opt, size: 21 }),
+                      ],
+                      indent: { left: 360 },
+                      spacing: { line: 240, before: 0, after: 15 },
+                    })
+                  );
+                });
+              }
             }
 
-            return questionParagraphs;
+            return questionBlocks;
           })
         );
       } else if (activeTab === "kisi") {
@@ -915,7 +1104,21 @@ export default function ExamPreview({
                 onChange={(e) => updateKopHeader({ examTitle: e.target.value })}
               />
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 md:col-span-2">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700">Tanggal Ujian</label>
+                <input
+                  type="date"
+                  className="w-full px-3 py-2 rounded-lg border border-orange-300 focus:border-orange-500 outline-none text-xs font-mono tabular-nums"
+                  value={result.input.examDate || ""}
+                  onChange={(e) =>
+                    onUpdate({
+                      ...result,
+                      input: { ...result.input, examDate: e.target.value },
+                    })
+                  }
+                />
+              </div>
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-slate-700">Tahun Pelajaran</label>
                 <input
@@ -946,8 +1149,8 @@ export default function ExamPreview({
         id="a4-preview"
       >
         {/* Header / Kop Soal Resmi 3 Kolom */}
-        <div className="mb-8">
-          <div className="grid grid-cols-[64px_1fr_64px] sm:grid-cols-[84px_1fr_84px] items-center gap-3 pb-4 border-b-4 border-double border-black">
+        <div className="mb-5">
+          <div className="grid grid-cols-[64px_1fr_64px] sm:grid-cols-[84px_1fr_84px] items-center gap-3 pb-3 border-b-4 border-double border-black">
             {/* Logo Kiri: Instansi / Dinas / Yayasan */}
             <div className="flex items-center justify-center min-h-[64px]">
               {kop.leftLogo && (
@@ -974,7 +1177,7 @@ export default function ExamPreview({
                   {kop.schoolAddress}
                 </p>
               )}
-              <p className="text-xs sm:text-sm font-bold uppercase text-black pt-1.5">
+              <p className="text-xs sm:text-sm font-bold uppercase text-black pt-1">
                 {kop.examTitle || "Ujian Akhir Semester / Penilaian Harian"}
               </p>
               <p className="text-xs italic text-gray-700">
@@ -994,49 +1197,117 @@ export default function ExamPreview({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-left mt-4 pb-3 border-b border-gray-300 text-xs sm:text-sm">
-            <div className="space-y-0.5">
-              <p><span className="font-bold inline-block w-32">Mata Pelajaran</span>: {result.input.subject}</p>
-              <p><span className="font-bold inline-block w-32">Kelas / Fase</span>: {result.input.className} / {result.input.phase}</p>
-              <p><span className="font-bold inline-block w-32">Kurikulum</span>: <span className="capitalize">{result.input.curriculum}</span></p>
-            </div>
-            <div className="space-y-0.5">
-              <p><span className="font-bold inline-block w-32">Nama Guru</span>: {result.input.teacherName}</p>
-              <p><span className="font-bold inline-block w-32">Waktu</span>: {kop.examDuration || "90 Menit"}</p>
-              <p><span className="font-bold inline-block w-32">Topik</span>: {result.input.topic}</p>
-            </div>
+          {/* Tabel Identitas Ujian & Siswa di Bawah Kop */}
+          <div className="mt-3">
+            <table className="w-full border-collapse border border-black text-[11px] sm:text-xs text-gray-900">
+              <tbody>
+                <tr>
+                  <td className="border border-gray-400 px-2.5 py-1 font-bold bg-gray-100 w-[19%]">
+                    Mata Pelajaran
+                  </td>
+                  <td className="border border-gray-400 px-2.5 py-1 w-[31%]">
+                    {result.input.subject}
+                  </td>
+                  <td className="border border-gray-400 px-2.5 py-1 font-bold bg-gray-100 w-[20%]">
+                    Nama Lengkap Siswa
+                  </td>
+                  <td className="border border-gray-400 px-2.5 py-1 w-[30%] text-gray-400">
+                    ........................................
+                  </td>
+                </tr>
+                <tr>
+                  <td className="border border-gray-400 px-2.5 py-1 font-bold bg-gray-100">
+                    Tanggal Ujian
+                  </td>
+                  <td className="border border-gray-400 px-2.5 py-1 tabular-nums">
+                    {formatExamDate(result.input.examDate)}
+                  </td>
+                  <td className="border border-gray-400 px-2.5 py-1 font-bold bg-gray-100">
+                    NISN / Absen
+                  </td>
+                  <td className="border border-gray-400 px-2.5 py-1 text-gray-400">
+                    ........................................
+                  </td>
+                </tr>
+                <tr>
+                  <td className="border border-gray-400 px-2.5 py-1 font-bold bg-gray-100">
+                    Waktu
+                  </td>
+                  <td className="border border-gray-400 px-2.5 py-1">
+                    {kop.examDuration || "90 Menit"}
+                  </td>
+                  <td className="border border-gray-400 px-2.5 py-1 font-bold bg-gray-100">
+                    Kelas
+                  </td>
+                  <td className="border border-gray-400 px-2.5 py-1">
+                    {result.input.className}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="border border-gray-400 px-2.5 py-1 font-bold bg-gray-100">
+                    Kurikulum / Materi
+                  </td>
+                  <td className="border border-gray-400 px-2.5 py-1 capitalize">
+                    {result.input.curriculum} / {result.input.topic}
+                  </td>
+                  <td className="border border-gray-400 px-2.5 py-1 font-bold bg-gray-100">
+                    Nilai
+                  </td>
+                  <td className="border border-gray-400 px-2.5 py-1" />
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
 
         {/* Content Based on Tab */}
-        <div className="space-y-8">
+        <div className="space-y-6">
           {activeTab === "soal" && (
-            <div className="space-y-6">
-              <div className="flex items-center justify-between border-b border-gray-200 pb-2">
-                <h2 className="text-lg font-bold">I. SOAL UJIAN</h2>
-                <button 
-                  onClick={handleAddQuestion}
-                  className="flex items-center gap-1 text-xs bg-green-500 text-white px-3 py-1.5 rounded-lg hover:bg-green-600 transition-all print:hidden"
-                >
-                  <Plus className="w-3 h-3" /> Tambah Soal
-                </button>
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between border-b border-gray-200 pb-1.5">
+                <h2 className="text-base font-bold">I. SOAL UJIAN</h2>
+                {!isExportingPdf && (
+                  <button 
+                    data-pdf-hide="true"
+                    onClick={handleAddQuestion}
+                    className="flex items-center gap-1 text-xs bg-green-500 text-white px-3 py-1.5 rounded-lg hover:bg-green-600 transition-all print:hidden"
+                  >
+                    <Plus className="w-3 h-3" /> Tambah Soal
+                  </button>
+                )}
               </div>
-              {result.questions.map((q, index) => (
-                <div key={q.id} className="group relative p-4 hover:bg-gray-50 rounded-xl transition-all">
-                  <div className="flex gap-4">
-                    <span className="font-bold text-gray-400">{index + 1}.</span>
-                    <div className="flex-1 space-y-3">
+              {result.questions.map((q, index) => {
+                const cleanedOptions = q.options ? q.options.map(stripOptionPrefix) : [];
+                const maxOptLen = cleanedOptions.length
+                  ? Math.max(...cleanedOptions.map((o) => o.length))
+                  : 0;
+                const optionLayoutClass =
+                  editingOptionsId === q.id
+                    ? "grid grid-cols-1 sm:grid-cols-2 gap-1.5 ml-0.5"
+                    : cleanedOptions.length <= 5 && maxOptLen <= 18
+                    ? "flex flex-wrap items-baseline gap-x-5 gap-y-0.5 ml-0.5"
+                    : maxOptLen <= 42
+                    ? "grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-0.5 ml-0.5"
+                    : "grid grid-cols-1 gap-y-0.5 ml-0.5";
+
+                return (
+                <div key={q.id} className="group relative px-2 py-1.5 hover:bg-gray-50 rounded-lg transition-all">
+                  <div className="flex gap-2.5 items-baseline">
+                    <span className="font-bold text-sm text-gray-800 tabular-nums shrink-0 leading-[1.15]">
+                      {index + 1}.
+                    </span>
+                    <div className="flex-1 min-w-0 space-y-1.5">
                       {editingId === q.id ? (
                         <textarea
                           autoFocus
-                          className="w-full p-2 border border-orange-500 rounded-lg outline-none"
+                          className="w-full p-2 border border-orange-500 rounded-lg outline-none text-sm leading-[1.15]"
                           value={q.text}
                           onChange={(e) => handleEditQuestion(q.id, e.target.value)}
                           onBlur={() => setEditingId(null)}
                         />
                       ) : (
-                        <div className="space-y-4">
-                          <p className="text-gray-800 leading-relaxed">{q.text}</p>
+                        <div className="space-y-2">
+                          <p className="text-sm text-gray-900 leading-[1.15]">{q.text}</p>
                           {q.image && (
                             <div className="max-w-sm">
                               <img src={q.image} alt="Soal" className="rounded-lg shadow-sm" referrerPolicy="no-referrer" />
@@ -1045,11 +1316,11 @@ export default function ExamPreview({
                         </div>
                       )}
                       
-                      {q.options && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 ml-2">
+                      {q.options && q.options.length > 0 && (
+                        <div className={optionLayoutClass}>
                           {q.options.map((opt, i) => (
-                            <div key={i} className="flex gap-2 text-sm text-gray-600 items-start group/opt">
-                              <span className="font-bold">{String.fromCharCode(65 + i)}.</span>
+                            <div key={i} className="flex gap-1.5 text-sm text-gray-800 items-baseline leading-[1.15] group/opt">
+                              <span className="font-semibold shrink-0">{String.fromCharCode(97 + i)}.</span>
                               {editingOptionsId === q.id ? (
                                 <input
                                   className="flex-1 p-1 border border-orange-300 rounded outline-none text-xs"
@@ -1057,15 +1328,16 @@ export default function ExamPreview({
                                   onChange={(e) => handleEditOption(q.id, i, e.target.value)}
                                 />
                               ) : (
-                                <span>{opt}</span>
+                                <span>{stripOptionPrefix(opt)}</span>
                               )}
                             </div>
                           ))}
                         </div>
                       )}
 
-                      {/* Question Actions (Hidden in Print) */}
-                      <div className="flex flex-wrap items-center gap-2 pt-4 border-t border-gray-100 mt-4 print:hidden transition-all">
+                      {/* Question Actions (Hidden in Print & PDF Export) */}
+                      {!isExportingPdf && (
+                      <div data-pdf-hide="true" className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-gray-100 mt-2 print:hidden transition-all">
                         <button 
                           onClick={() => setEditingId(editingId === q.id ? null : q.id)} 
                           className={cn(
@@ -1141,6 +1413,7 @@ export default function ExamPreview({
                           <Plus className="w-3.5 h-3.5" /> Tambah Soal
                         </button>
                       </div>
+                      )}
 
                       {editingAnswerId === q.id && (
                         <div className="mt-2 p-3 bg-orange-50 rounded-lg border border-orange-100 animate-in fade-in slide-in-from-top-1">
@@ -1151,7 +1424,7 @@ export default function ExamPreview({
                               className="w-full p-2 border border-orange-300 rounded-lg outline-none text-sm"
                               value={q.correctAnswer}
                               onChange={(e) => handleEditAnswer(q.id, e.target.value)}
-                              placeholder="Kunci Jawaban (Contoh: A)"
+                              placeholder="Kunci Jawaban (Contoh: a)"
                             />
                             <textarea
                               className="w-full p-2 border border-orange-200 rounded-lg outline-none text-xs h-16"
@@ -1169,7 +1442,8 @@ export default function ExamPreview({
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
 

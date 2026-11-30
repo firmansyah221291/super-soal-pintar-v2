@@ -3,12 +3,11 @@ import Sidebar from "./components/Sidebar";
 import ExamForm from "./components/ExamForm";
 import ExamPreview from "./components/ExamPreview";
 import {
-  checkServerAiStatus,
   generateExam,
   GEMINI_MODELS,
-  GeminiApiError,
   getDefaultModelForPlan,
-  verifyGeminiConnection
+  resolveApiKey,
+  verifyGeminiApiKey
 } from "./lib/gemini";
 import { ExamInput, ExamResult, GeminiModelId, GeminiPlan } from "./types";
 import { cn } from "./lib/utils";
@@ -85,7 +84,8 @@ export default function App() {
   const [examResult, setExamResult] = useState<ExamResult | null>(null);
   const [history, setHistory] = useState<ExamResult[]>([]);
   const [historySearch, setHistorySearch] = useState("");
-  const [serverConfigured, setServerConfigured] = useState<boolean | null>(null);
+  const [hasCustomKey, setHasCustomKey] = useState(false);
+  const [manualApiKey, setManualApiKey] = useState("");
   const [aiPlan, setAiPlan] = useState<GeminiPlan>(() => {
     const saved = localStorage.getItem("gemini_plan");
     return saved === "paid" ? "paid" : "free";
@@ -134,11 +134,24 @@ export default function App() {
     setKeyVerifyStatus(null);
   };
 
-  // Check server AI readiness
+  // Check if user has selected their own API key or has one in localStorage
   useEffect(() => {
-    checkServerAiStatus().then((status) => {
-      setServerConfigured(status.configured);
-    });
+    const checkKey = async () => {
+      if (window.aistudio?.hasSelectedApiKey) {
+        const hasKey = await window.aistudio.hasSelectedApiKey();
+        if (hasKey) {
+          setHasCustomKey(true);
+          return;
+        }
+      }
+
+      const savedKey = localStorage.getItem("gemini_api_key");
+      if (savedKey) {
+        setHasCustomKey(true);
+        setManualApiKey(savedKey);
+      }
+    };
+    checkKey();
   }, []);
 
   // Load history from localStorage
@@ -162,11 +175,29 @@ export default function App() {
     }
   }, [history]);
 
-  const handleVerifyServerConnection = async () => {
+  const handleSaveManualKey = () => {
+    if (manualApiKey.trim()) {
+      localStorage.setItem("gemini_api_key", manualApiKey.trim());
+      setHasCustomKey(true);
+      setKeyVerifyStatus(null);
+      notify("API Key berhasil disimpan di browser Anda.", "success");
+    } else {
+      localStorage.removeItem("gemini_api_key");
+      setHasCustomKey(false);
+      setKeyVerifyStatus(null);
+      notify("API Key dihapus dari penyimpanan browser.", "success");
+    }
+  };
+
+  const handleVerifyKey = async () => {
+    if (manualApiKey.trim()) {
+      localStorage.setItem("gemini_api_key", manualApiKey.trim());
+      setHasCustomKey(true);
+    }
     setIsTestingKey(true);
     setKeyVerifyStatus(null);
     try {
-      const res = await verifyGeminiConnection(aiPlan, aiModel);
+      const res = await verifyGeminiApiKey(manualApiKey.trim() || undefined, aiPlan, aiModel);
       setKeyVerifyStatus(res);
       notify(res.message, res.ok ? "success" : "error");
     } finally {
@@ -174,11 +205,16 @@ export default function App() {
     }
   };
 
-  const handleSwitchToLitePlan = () => {
-    handleChangeAiPlan("free");
-    handleChangeAiModel("gemini-3.1-flash-lite");
-    setShowQuotaModal(false);
-    notify("Model dialihkan ke Free Plan (Gemini 3.1 Flash Lite).", "success");
+  const handleSelectKey = async () => {
+    if (window.aistudio?.openSelectKey) {
+      await window.aistudio.openSelectKey();
+      setHasCustomKey(true);
+      setShowQuotaModal(false);
+      notify("API Key AI Studio berhasil dipilih.", "success");
+    } else {
+      setShowQuotaModal(false);
+      setCurrentView("settings");
+    }
   };
 
   const handleGenerate = async (input: ExamInput) => {
@@ -200,27 +236,14 @@ export default function App() {
     } catch (error: any) {
       console.error("Generation failed:", error);
       const errorMsg = error?.message || "";
-      const errorCode = error instanceof GeminiApiError ? error.code : "";
-      if (
-        errorCode === "RESOURCE_EXHAUSTED" ||
-        errorMsg.includes("429") ||
-        errorMsg.includes("RESOURCE_EXHAUSTED")
-      ) {
+      if (errorMsg.includes("429") || errorMsg.includes("RESOURCE_EXHAUSTED")) {
         setShowQuotaModal(true);
-      } else if (
-        errorCode === "PERMISSION_DENIED" ||
-        errorCode === "SERVER_API_KEY_MISSING" ||
-        errorMsg.includes("API_KEY_INVALID") ||
-        errorMsg.includes("403")
-      ) {
-        notify(
-          errorMsg || "Kredensial Gemini di server belum aktif atau ditolak. Periksa Settings > Secrets.",
-          "error"
-        );
+      } else if (errorMsg.includes("API_KEY_INVALID") || errorMsg.includes("403")) {
+        notify("API Key Gemini tidak valid atau ditolak. Periksa di Pengaturan API.", "error");
         setCurrentView("settings");
       } else {
         notify(
-          errorMsg || "Gagal membuat soal. Silakan coba beberapa saat lagi.",
+          errorMsg || "Gagal membuat soal. Periksa API Key atau koneksi Anda.",
           "error"
         );
       }
@@ -522,6 +545,7 @@ export default function App() {
               onChangeAiPlan={handleChangeAiPlan}
               onChangeAiModel={handleChangeAiModel}
               onOpenSettings={() => setCurrentView("settings")}
+              hasApiKey={Boolean(resolveApiKey(manualApiKey)) || hasCustomKey}
             />
           </div>
         );
@@ -727,7 +751,7 @@ export default function App() {
                   {
                     step: "01",
                     title: "Pilih Kurikulum & Identitas",
-                    desc: "Masukkan tanggal pelaksanaan ujian, nama sekolah, jenjang, kelas/fase, mata pelajaran, dan topik materi sesuai kebutuhan.",
+                    desc: "Masukkan nama guru, sekolah, jenjang, kelas/fase, mata pelajaran, dan topik materi sesuai kebutuhan.",
                   },
                   {
                     step: "02",
@@ -876,10 +900,10 @@ export default function App() {
                 </div>
                 <div>
                   <h1 className="font-display text-2xl font-bold text-slate-900">
-                    Pengaturan Paket & Model Gemini
+                    Pengaturan API & Paket Gemini
                   </h1>
                   <p className="text-xs text-slate-500">
-                    Pilih paket dan model Gemini default yang dijalankan melalui layanan server aplikasi
+                    Sesuaikan model Gemini terbaru dengan paket API Key Anda (Free Plan atau Langganan)
                   </p>
                 </div>
               </div>
@@ -887,7 +911,7 @@ export default function App() {
               {/* Plan Selection */}
               <div className="space-y-3">
                 <label className="block text-sm font-semibold text-slate-800">
-                  1. Pilih Paket Model Gemini
+                  1. Pilih Paket API Key Gemini
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button
@@ -909,7 +933,7 @@ export default function App() {
                       )}
                     </div>
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      Menggunakan Gemini 4 Hydrogen atau Gemini 3.1 Flash Lite yang cepat dan hemat kuota.
+                      Menggunakan Gemini 4 Hydrogen atau Gemini 3.1 Flash Lite yang kompatibel dengan kuota gratis Google AI Studio.
                     </p>
                   </button>
 
@@ -932,7 +956,7 @@ export default function App() {
                       )}
                     </div>
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      Membuka Gemini 4 Neon, Argon & Carbon dengan penalaran mendalam untuk soal STEM dan HOTS (memerlukan kunci berlangganan pada Secrets server).
+                      Membuka Gemini 4 Neon, Argon & Carbon dengan penalaran mendalam untuk soal STEM dan HOTS (memerlukan billing aktif).
                     </p>
                   </button>
                 </div>
@@ -976,26 +1000,78 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Server AI Connection Verification */}
+              {/* API Key Input & Verification */}
               <div className="p-5 bg-slate-50 rounded-xl border border-slate-200 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <p className="text-sm font-semibold text-slate-800">
-                      3. Koneksi Layanan AI Server
-                    </p>
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      Semua proses generate soal dijalankan langsung melalui server aplikasi sehingga siap digunakan oleh setiap pengunjung tanpa konfigurasi ulang di browser.
-                    </p>
-                  </div>
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-slate-800">
+                    3. API Key Google Gemini
+                  </p>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Dapatkan API Key melalui{" "}
+                    <a
+                      href="https://aistudio.google.com/app/apikey"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-green-700 underline font-semibold"
+                    >
+                      Google AI Studio
+                    </a>
+                    . Aplikasi dapat berjalan langsung dengan key pribadi Anda (termasuk saat deploy ke Netlify).
+                  </p>
+                </div>
+
+                {window.aistudio?.openSelectKey && (
                   <button
                     type="button"
-                    disabled={isTestingKey}
-                    onClick={handleVerifyServerConnection}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-white border border-slate-300 text-slate-800 rounded-xl font-semibold hover:bg-slate-100 disabled:opacity-60 transition-colors text-sm whitespace-nowrap shrink-0"
+                    onClick={handleSelectKey}
+                    className={cn(
+                      "w-full py-2.5 px-4 rounded-xl font-semibold text-sm transition-colors flex items-center justify-center gap-2",
+                      hasCustomKey
+                        ? "bg-green-600 text-white hover:bg-green-700"
+                        : "bg-slate-900 text-white hover:bg-slate-800"
+                    )}
                   >
-                    <ShieldCheck className="w-4 h-4 text-green-600" />
-                    <span>{isTestingKey ? "Menguji..." : "Uji Koneksi Server"}</span>
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>
+                      {hasCustomKey
+                        ? "API Key AI Studio Aktif"
+                        : "Pilih API Key via AI Studio"}
+                    </span>
                   </button>
+                )}
+
+                <div className="space-y-2 pt-1">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Input API Key Manual (Disimpan di Browser)
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <input
+                      type="password"
+                      className="flex-1 px-3.5 py-2.5 rounded-xl bg-white border border-orange-300 hover:border-orange-400 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 outline-none transition-colors text-sm"
+                      placeholder="AIzaSy..."
+                      value={manualApiKey}
+                      onChange={(e) => {
+                        setManualApiKey(e.target.value);
+                        setKeyVerifyStatus(null);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveManualKey}
+                      className="px-4 py-2.5 bg-orange-500 text-white rounded-xl font-semibold hover:bg-orange-600 transition-colors text-sm whitespace-nowrap shrink-0"
+                    >
+                      Simpan
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isTestingKey}
+                      onClick={handleVerifyKey}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-white border border-slate-300 text-slate-800 rounded-xl font-semibold hover:bg-slate-100 disabled:opacity-60 transition-colors text-sm whitespace-nowrap shrink-0"
+                    >
+                      <ShieldCheck className="w-4 h-4 text-green-600" />
+                      <span>{isTestingKey ? "Menguji..." : "Uji Koneksi"}</span>
+                    </button>
+                  </div>
                 </div>
 
                 {keyVerifyStatus && (
@@ -1020,30 +1096,10 @@ export default function App() {
                   </div>
                 )}
 
-                {!keyVerifyStatus && serverConfigured !== null && (
-                  <div
-                    className={cn(
-                      "flex items-center gap-2 text-xs font-semibold rounded-lg px-3 py-2 border",
-                      serverConfigured
-                        ? "text-green-700 bg-green-50 border-green-200"
-                        : "text-orange-800 bg-orange-50 border-orange-200"
-                    )}
-                  >
-                    {serverConfigured ? (
-                      <>
-                        <CheckCircle2 className="w-4 h-4 shrink-0" />
-                        <span>
-                          Status: Server AI siap ({aiPlan === "paid" ? "Langganan" : "Free Plan"} · {aiModel}).
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <AlertCircle className="w-4 h-4 shrink-0" />
-                        <span>
-                          Status: Konfigurasi GEMINI_API_KEY di Settings &gt; Secrets belum terdeteksi oleh server.
-                        </span>
-                      </>
-                    )}
+                {hasCustomKey && !keyVerifyStatus && (
+                  <div className="flex items-center gap-2 text-xs font-semibold text-green-700 bg-green-50 border border-green-200 rounded-lg px-3 py-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>Status: API Key kustom terpasang ({aiPlan === "paid" ? "Langganan" : "Free Plan"} · {aiModel}).</span>
                   </div>
                 )}
               </div>
@@ -1060,7 +1116,7 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 font-sans selection:bg-green-100 selection:text-green-900">
       <Sidebar onNavigate={setCurrentView} currentView={currentView} />
 
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 print:max-w-none print:p-0 print:m-0">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
         <AnimatePresence mode="wait">
           <motion.div
             key={currentView}
@@ -1097,7 +1153,7 @@ export default function App() {
               onClick={() => setCurrentView("settings")}
               className="hover:text-slate-900 transition-colors"
             >
-              Pengaturan AI
+              Pengaturan API
             </button>
             <button
               type="button"
@@ -1169,10 +1225,11 @@ export default function App() {
                 </div>
                 <div className="space-y-1">
                   <h2 className="font-display text-lg font-bold text-slate-900">
-                    Kuota Permintaan AI Penuh
+                    Kuota AI Gratis Telah Habis
                   </h2>
                   <p className="text-sm text-slate-600 leading-relaxed">
-                    Kuota model yang dipilih sedang mencapai batas atau memerlukan paket berlangganan pada Settings &gt; Secrets. Anda dapat beralih ke model hemat kuota atau mencoba lagi beberapa saat lagi.
+                    Gunakan API Key Google Gemini Anda sendiri melalui Pengaturan agar
+                    dapat terus menyusun soal tanpa batas.
                   </p>
                 </div>
               </div>
@@ -1187,10 +1244,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={handleSwitchToLitePlan}
+                  onClick={handleSelectKey}
                   className="px-4 py-2 rounded-lg bg-green-600 text-white text-sm font-semibold hover:bg-green-700 transition-colors"
                 >
-                  Gunakan Flash Lite
+                  Atur API Key
                 </button>
               </div>
             </motion.div>

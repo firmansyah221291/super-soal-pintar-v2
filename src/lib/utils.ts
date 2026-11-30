@@ -46,25 +46,3 @@ export function processLogoImage(file: File, maxDimension = 320): Promise<string
     reader.readAsDataURL(file);
   });
 }
-
-export function formatIndonesianDate(dateStr?: string): string {
-  if (!dateStr) return "";
-  const match = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (match) {
-    const [, y, m, d] = match;
-    const localDate = new Date(Number(y), Number(m) - 1, Number(d));
-    if (!Number.isNaN(localDate.getTime())) {
-      return new Intl.DateTimeFormat("id-ID", {
-        day: "numeric",
-        month: "long",
-        year: "numeric",
-      }).format(localDate);
-    }
-  }
-  return dateStr;
-}
-
-export function cleanOptionText(opt: string): string {
-  return (opt || "").replace(/^\s*(?:\([a-eA-E]\)\s*|[a-eA-E][.)]\s+)/, "").trim();
-}
-

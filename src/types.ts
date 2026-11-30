@@ -27,13 +27,6 @@ export interface KopHeaderConfig {
   examDuration?: string;
   leftLogo?: string;
   rightLogo?: string;
-  showStudentIdentity?: boolean;
-  studentIdentityDefaults?: {
-    namaLengkap?: string;
-    nisn?: string;
-    kelas?: string;
-    nilai?: string;
-  };
 }
 
 export interface QuestionConfig {
@@ -43,8 +36,7 @@ export interface QuestionConfig {
 
 export interface ExamInput {
   curriculum: Curriculum;
-  examDate?: string;
-  teacherName?: string;
+  teacherName: string;
   schoolName: string;
   schoolLevel: string;
   className: string;

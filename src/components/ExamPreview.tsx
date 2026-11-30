@@ -5,7 +5,7 @@ import {
   FileText, FileBadge, Upload, X
 } from "lucide-react";
 import { ExamResult, KopHeaderConfig, Question } from "../types";
-import { cleanOptionText, cn, formatIndonesianDate, processLogoImage } from "../lib/utils";
+import { cn, processLogoImage } from "../lib/utils";
 import html2canvas from "html2canvas";
 import jsPDF from "jspdf";
 import { saveAs } from "file-saver";
@@ -21,28 +21,8 @@ import {
   AlignmentType,
   ImageRun,
   BorderStyle,
-  VerticalAlign,
-  LineRuleType
+  VerticalAlign
 } from "docx";
-
-function getOptionColumnCount(options?: string[]): number {
-  if (!options || options.length === 0) return 1;
-  const trimmed = options.map((o) => (o || "").trim());
-  if (trimmed.some((o) => o.includes("\n"))) return 1;
-  const maxLen = Math.max(...trimmed.map((o) => o.length));
-  if (options.length <= 4 && maxLen <= 18) return 4;
-  if (options.length === 5 && maxLen <= 14) return 5;
-  if (maxLen <= 44) return 2;
-  return 1;
-}
-
-function getOptionsGridClass(options?: string[]): string {
-  const cols = getOptionColumnCount(options);
-  if (cols === 5) return "grid-cols-5 gap-x-2 gap-y-0.5";
-  if (cols === 4) return "grid-cols-4 gap-x-3 gap-y-0.5";
-  if (cols === 2) return "grid-cols-2 gap-x-4 gap-y-0.5";
-  return "grid-cols-1 gap-y-0.5";
-}
 
 interface ExamPreviewProps {
   result: ExamResult;
@@ -70,11 +50,7 @@ export default function ExamPreview({
 
   const kop: KopHeaderConfig = result.input.kopHeader || {};
 
-  const updateKopHeader = (
-    patch: Partial<KopHeaderConfig>,
-    schoolNameOverride?: string,
-    examDateOverride?: string
-  ) => {
+  const updateKopHeader = (patch: Partial<KopHeaderConfig>, schoolNameOverride?: string) => {
     const updatedKop: KopHeaderConfig = {
       ...kop,
       ...patch,
@@ -84,7 +60,6 @@ export default function ExamPreview({
       input: {
         ...result.input,
         ...(schoolNameOverride !== undefined ? { schoolName: schoolNameOverride } : {}),
-        ...(examDateOverride !== undefined ? { examDate: examDateOverride } : {}),
         kopHeader: updatedKop,
       },
     });
@@ -204,8 +179,8 @@ export default function ExamPreview({
       id: crypto.randomUUID(),
       type: "pilihan ganda",
       text: "Tuliskan soal baru di sini...",
-      options: ["Opsi a", "Opsi b", "Opsi c", "Opsi d"],
-      correctAnswer: "a",
+      options: ["Opsi A", "Opsi B", "Opsi C", "Opsi D"],
+      correctAnswer: "A",
       cognitiveLevel: "c1",
       difficulty: "mudah"
     };
@@ -283,55 +258,42 @@ export default function ExamPreview({
   };
 
   const handlePrint = async () => {
-    setIsEditingKop(false);
+    // Clear editing states before export
     setEditingId(null);
     setEditingAnswerId(null);
     setEditingOptionsId(null);
-
-    await new Promise((resolve) => setTimeout(resolve, 180));
+    
+    // Wait for potential re-renders and clearing of editing states
+    await new Promise(resolve => setTimeout(resolve, 300));
     window.print();
   };
 
   const handleExportPDF = async () => {
     if (!previewRef.current || isExportingPdf) return;
-    setIsEditingKop(false);
+    setIsExportingPdf(true);
+
+    // Clear editing states before export
     setEditingId(null);
     setEditingAnswerId(null);
     setEditingOptionsId(null);
-    setIsExportingPdf(true);
 
-    // Wait for React to hide editor controls and apply compact export styling
-    await new Promise((resolve) => setTimeout(resolve, 220));
+    // Wait for potential re-renders and clearing of editing states
+    await new Promise(resolve => setTimeout(resolve, 300));
 
     try {
-      const targetEl = previewRef.current;
-      const scale = 2;
-      const containerRect = targetEl.getBoundingClientRect();
-
-      const avoidBlocks = Array.from(
-        targetEl.querySelectorAll<HTMLElement>(".pdf-avoid-break")
-      ).map((el) => {
-        const rect = el.getBoundingClientRect();
-        return {
-          top: Math.max(0, (rect.top - containerRect.top) * scale),
-          bottom: Math.max(0, (rect.bottom - containerRect.top) * scale),
-        };
-      });
-
-      const canvas = await html2canvas(targetEl, {
-        scale,
+      const canvas = await html2canvas(previewRef.current, { 
+        scale: 2,
         useCORS: true,
         logging: false,
         backgroundColor: "#ffffff",
         onclone: (clonedDoc) => {
-          // Ensure no editor controls appear in the exported PDF
-          clonedDoc.querySelectorAll(".export-hidden").forEach((el) => el.remove());
-
           // Fix for html2canvas not supporting oklch colors (Tailwind v4 default)
           const allElements = Array.from(clonedDoc.getElementsByTagName("*")) as HTMLElement[];
-          allElements.forEach((el) => {
+          allElements.forEach(el => {
             const style = window.getComputedStyle(el);
-
+            
+            // html2canvas fails on oklch. We replace them with computed RGB values.
+            // getComputedStyle usually returns rgb/rgba even if the source is oklch.
             if (style.color.includes("oklch")) {
               el.style.color = "rgb(0, 0, 0)";
             }
@@ -341,80 +303,43 @@ export default function ExamPreview({
             if (style.borderColor.includes("oklch")) {
               el.style.borderColor = "rgb(200, 200, 200)";
             }
+            
+            // Also check for box-shadow which often contains oklch in Tailwind v4
             if (style.boxShadow.includes("oklch")) {
               el.style.boxShadow = "none";
             }
 
+            // Force computed styles to inline styles to ensure html2canvas sees them as RGB
             el.style.color = style.color;
             el.style.backgroundColor = style.backgroundColor;
             el.style.borderColor = style.borderColor;
           });
-        },
+        }
       });
-
+      
+      const imgData = canvas.toDataURL("image/jpeg", 0.95);
       const pdf = new jsPDF("p", "mm", "a4");
-      const pageWidth = pdf.internal.pageSize.getWidth();
-      const pageHeight = pdf.internal.pageSize.getHeight();
-      const marginX = 12;
-      const marginY = 12;
-      const contentWidthMm = pageWidth - marginX * 2;
-      const contentHeightMm = pageHeight - marginY * 2;
-
-      const pxPerMm = canvas.width / contentWidthMm;
-      const maxSlicePx = Math.floor(contentHeightMm * pxPerMm);
-
-      let cursorY = 0;
-      let pageIndex = 0;
-
-      while (cursorY < canvas.height - 2) {
-        let sliceEndY = Math.min(canvas.height, cursorY + maxSlicePx);
-
-        if (sliceEndY < canvas.height) {
-          const straddling = avoidBlocks.find(
-            (b) =>
-              b.top > cursorY + 24 &&
-              b.top < sliceEndY &&
-              b.bottom > sliceEndY &&
-              b.bottom - b.top < maxSlicePx * 0.85
-          );
-          if (straddling) {
-            sliceEndY = Math.max(cursorY + 40, Math.floor(straddling.top) - 4);
-          }
-        }
-
-        const sliceHeight = Math.max(1, sliceEndY - cursorY);
-        const pageCanvas = document.createElement("canvas");
-        pageCanvas.width = canvas.width;
-        pageCanvas.height = sliceHeight;
-
-        const ctx = pageCanvas.getContext("2d");
-        if (ctx) {
-          ctx.fillStyle = "#ffffff";
-          ctx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
-          ctx.drawImage(
-            canvas,
-            0,
-            cursorY,
-            canvas.width,
-            sliceHeight,
-            0,
-            0,
-            canvas.width,
-            sliceHeight
-          );
-        }
-
-        if (pageIndex > 0) {
-          pdf.addPage();
-        }
-        const imgData = pageCanvas.toDataURL("image/jpeg", 0.96);
-        const sliceHeightMm = sliceHeight / pxPerMm;
-        pdf.addImage(imgData, "JPEG", marginX, marginY, contentWidthMm, sliceHeightMm);
-
-        cursorY = sliceEndY;
-        pageIndex += 1;
+      const pdfWidth = pdf.internal.pageSize.getWidth();
+      const pdfHeight = pdf.internal.pageSize.getHeight();
+      
+      const imgProps = pdf.getImageProperties(imgData);
+      const imgWidth = pdfWidth;
+      const imgHeight = (imgProps.height * imgWidth) / imgProps.width;
+      
+      // Handle multi-page PDF if content is long
+      let heightLeft = imgHeight;
+      let position = 0;
+      
+      pdf.addImage(imgData, "JPEG", 0, position, imgWidth, imgHeight);
+      heightLeft -= pdfHeight;
+      
+      while (heightLeft >= 0) {
+        position = heightLeft - imgHeight;
+        pdf.addPage();
+        pdf.addImage(imgData, "JPEG", 0, position, imgWidth, imgHeight);
+        heightLeft -= pdfHeight;
       }
-
+      
       const fileName = `${activeTab.toUpperCase()}_${result.input.subject}_${result.input.topic}.pdf`;
       pdf.save(fileName);
       onNotify?.("PDF berhasil diekspor.", "success");
@@ -575,156 +500,60 @@ export default function ExamPreview({
         ],
       });
 
-      const showStudent = kop.showStudentIdentity !== false;
-      const studentDefaults = kop.studentIdentityDefaults || {};
-      const thinBlackBorder = { style: BorderStyle.SINGLE, size: 6, color: "000000" };
-      const cellBorders = {
-        top: thinBlackBorder,
-        bottom: thinBlackBorder,
-        left: thinBlackBorder,
-        right: thinBlackBorder,
-      };
-
-      const singleLineSpacing = {
-        line: 240,
-        lineRule: LineRuleType.AUTO,
-        before: 0,
-        after: 0,
-      };
-
-      const makeInfoCell = (label: string, value: string, widthPct: number) =>
-        new TableCell({
-          width: { size: widthPct, type: WidthType.PERCENTAGE },
-          borders: cellBorders,
-          margins: { top: 40, bottom: 40, left: 80, right: 80 },
-          children: [
-            new Paragraph({
-              spacing: singleLineSpacing,
-              children: [
-                new TextRun({ text: `${label}: `, bold: true, size: 20 }),
-                new TextRun({ text: value, size: 20 }),
-              ],
-            }),
-          ],
-        });
-
-      const infoRows: TableRow[] = showStudent
-        ? [
-            new TableRow({
-              children: [
-                makeInfoCell("Mata Pelajaran", result.input.subject, 50),
-                makeInfoCell(
-                  "Nama Lengkap",
-                  studentDefaults.namaLengkap || "........................................",
-                  50
-                ),
-              ],
-            }),
-            new TableRow({
-              children: [
-                makeInfoCell("Waktu Pengerjaan", kop.examDuration || "90 Menit", 50),
-                makeInfoCell(
-                  "NISN / No. Absen",
-                  studentDefaults.nisn || "........................................",
-                  50
-                ),
-              ],
-            }),
-            new TableRow({
-              children: [
-                makeInfoCell(
-                  "Tanggal Ujian",
-                  formatIndonesianDate(result.input.examDate) || result.input.teacherName || "-",
-                  50
-                ),
-                makeInfoCell(
-                  "Kelas",
-                  studentDefaults.kelas || "........................................",
-                  50
-                ),
-              ],
-            }),
-            new TableRow({
-              children: [
-                makeInfoCell(
-                  "Kurikulum / Topik",
-                  `${result.input.curriculum} · ${result.input.topic}`,
-                  50
-                ),
-                makeInfoCell("Nilai", studentDefaults.nilai || "[              ]", 50),
-              ],
-            }),
-          ]
-        : [
-            new TableRow({
-              children: [
-                makeInfoCell("Mata Pelajaran", result.input.subject, 50),
-                makeInfoCell(
-                  "Tanggal Ujian",
-                  formatIndonesianDate(result.input.examDate) || result.input.teacherName || "-",
-                  50
-                ),
-              ],
-            }),
-            new TableRow({
-              children: [
-                makeInfoCell("Waktu Pengerjaan", kop.examDuration || "90 Menit", 50),
-                makeInfoCell("Kelas / Fase", `${result.input.className} / ${result.input.phase}`, 50),
-              ],
-            }),
-            new TableRow({
-              children: [
-                makeInfoCell("Kurikulum", result.input.curriculum, 50),
-                makeInfoCell("Topik", result.input.topic, 50),
-              ],
-            }),
-          ];
-
-      const infoTable = new Table({
-        width: { size: 100, type: WidthType.PERCENTAGE },
-        rows: infoRows,
-      });
-
       let children: any[] = [
         kopTable,
-        new Paragraph({ children: [], spacing: { ...singleLineSpacing, before: 60, after: 0 } }),
-        infoTable,
-        new Paragraph({ children: [], spacing: { ...singleLineSpacing, before: 80, after: 40 } }),
+        new Paragraph({
+          children: [
+            new TextRun({ text: `Mata Pelajaran: ${result.input.subject}   |   Nama Guru: ${result.input.teacherName}`, size: 21 }),
+          ],
+          spacing: { before: 240 },
+        }),
+        new Paragraph({
+          children: [
+            new TextRun({ text: `Kelas / Fase: ${result.input.className} / ${result.input.phase}   |   Waktu: ${kop.examDuration || "90 Menit"}`, size: 21 }),
+          ],
+        }),
+        new Paragraph({
+          children: [
+            new TextRun({ text: `Kurikulum: ${result.input.curriculum}   |   Topik: ${result.input.topic}`, size: 21 }),
+          ],
+          spacing: { after: 320 },
+        }),
       ];
 
       if (activeTab === "soal") {
         children.push(
           new Paragraph({
-            children: [new TextRun({ text: "I. SOAL UJIAN", bold: true, size: 24 })],
-            spacing: { ...singleLineSpacing, before: 40, after: 80 },
+            children: [new TextRun({ text: "I. SOAL UJIAN", bold: true, size: 28 })],
+            spacing: { after: 200 },
           }),
           ...result.questions.flatMap((q, i) => {
-            const blocks: any[] = [
+            const questionParagraphs = [
               new Paragraph({
                 children: [
-                  new TextRun({ text: `${i + 1}. `, bold: true, size: 21 }),
-                  new TextRun({ text: q.text, size: 21 }),
+                  new TextRun({ text: `${i + 1}. ${q.text}`, size: 24 }),
                 ],
-                spacing: { ...singleLineSpacing, before: 70, after: 20 },
-              }),
+                spacing: { before: 200 },
+              })
             ];
 
+            // Add image if exists
             if (q.image) {
               try {
                 const imageBytes = base64ToUint8Array(q.image);
-                blocks.push(
+                questionParagraphs.push(
                   new Paragraph({
                     children: [
                       new ImageRun({
                         data: imageBytes,
                         transformation: {
-                          width: 340,
-                          height: 210,
+                          width: 400,
+                          height: 250,
                         },
                       } as any),
                     ],
                     alignment: AlignmentType.CENTER,
-                    spacing: { ...singleLineSpacing, before: 60, after: 60 },
+                    spacing: { before: 200, after: 200 },
                   })
                 );
               } catch (e) {
@@ -732,285 +561,124 @@ export default function ExamPreview({
               }
             }
 
-            if (q.options && q.options.length > 0) {
-              const cols = getOptionColumnCount(q.options);
-              if (cols > 1) {
-                const colWidthPct = Math.floor(95 / cols);
-                const optRows: TableRow[] = [];
-                for (let idx = 0; idx < q.options.length; idx += cols) {
-                  const rowCells: TableCell[] = [
-                    new TableCell({
-                      width: { size: 5, type: WidthType.PERCENTAGE },
-                      borders: borderlessCellBorders,
-                      margins: { top: 10, bottom: 10, left: 0, right: 0 },
-                      children: [new Paragraph({ spacing: singleLineSpacing, children: [] })],
-                    }),
-                  ];
-
-                  for (let c = 0; c < cols; c++) {
-                    const optIdx = idx + c;
-                    const optText = q.options[optIdx];
-                    rowCells.push(
-                      new TableCell({
-                        width: { size: colWidthPct, type: WidthType.PERCENTAGE },
-                        borders: borderlessCellBorders,
-                        margins: { top: 10, bottom: 10, left: 30, right: 30 },
-                        children: [
-                          new Paragraph({
-                            spacing: singleLineSpacing,
-                            children:
-                              optText !== undefined
-                                ? [
-                                    new TextRun({
-                                      text: `${String.fromCharCode(97 + optIdx)}. `,
-                                      bold: true,
-                                      size: 20,
-                                    }),
-                                    new TextRun({ text: cleanOptionText(optText), size: 20 }),
-                                  ]
-                                : [],
-                          }),
-                        ],
-                      })
-                    );
-                  }
-                  optRows.push(new TableRow({ children: rowCells }));
-                }
-
-                blocks.push(
-                  new Table({
-                    width: { size: 100, type: WidthType.PERCENTAGE },
-                    borders: {
-                      top: noBorder,
-                      bottom: noBorder,
-                      left: noBorder,
-                      right: noBorder,
-                      insideHorizontal: noBorder,
-                      insideVertical: noBorder,
-                    },
-                    rows: optRows,
+            // Add options
+            if (q.options) {
+              q.options.forEach((opt, optIdx) => {
+                questionParagraphs.push(
+                  new Paragraph({
+                    children: [
+                      new TextRun({ text: `   ${String.fromCharCode(65 + optIdx)}. ${opt}`, size: 22 }),
+                    ],
+                    indent: { left: 720 },
                   })
                 );
-              } else {
-                q.options.forEach((opt, optIdx) => {
-                  blocks.push(
-                    new Paragraph({
-                      children: [
-                        new TextRun({
-                          text: `${String.fromCharCode(97 + optIdx)}. `,
-                          bold: true,
-                          size: 20,
-                        }),
-                        new TextRun({ text: cleanOptionText(opt), size: 20 }),
-                      ],
-                      indent: { left: 360 },
-                      spacing: singleLineSpacing,
-                    })
-                  );
-                });
-              }
+              });
             }
 
-            return blocks;
+            return questionParagraphs;
           })
         );
       } else if (activeTab === "kisi") {
         children.push(
           new Paragraph({
-            children: [new TextRun({ text: "II. KISI-KISI SOAL", bold: true, size: 24 })],
-            spacing: { ...singleLineSpacing, before: 40, after: 100 },
+            children: [new TextRun({ text: "II. KISI-KISI SOAL", bold: true, size: 28 })],
+            spacing: { after: 200 },
           }),
           new Table({
             width: { size: 100, type: WidthType.PERCENTAGE },
             rows: [
               new TableRow({
-                children: ["No", "Kompetensi Dasar", "Materi", "Indikator", "Level", "Bentuk", "No Soal"].map(
-                  (text) =>
-                    new TableCell({
-                      margins: { top: 40, bottom: 40, left: 60, right: 60 },
-                      children: [
-                        new Paragraph({
-                          spacing: singleLineSpacing,
-                          children: [new TextRun({ text, bold: true, size: 18 })],
-                        }),
-                      ],
-                    })
+                children: ["No", "Kompetensi Dasar", "Materi", "Indikator", "Level", "Bentuk", "No Soal"].map(text => 
+                  new TableCell({ children: [new Paragraph({ children: [new TextRun({ text, bold: true, size: 18 })] })] })
                 ),
               }),
-              ...result.kisiKisi.map(
-                (item) =>
-                  new TableRow({
-                    children: [
-                      item.no.toString(),
-                      item.kompetensiDasar,
-                      item.materi,
-                      item.indikatorSoal,
-                      item.levelKognitif.toUpperCase(),
-                      item.bentukSoal,
-                      item.nomorSoal.toString(),
-                    ].map(
-                      (text) =>
-                        new TableCell({
-                          margins: { top: 30, bottom: 30, left: 60, right: 60 },
-                          children: [
-                            new Paragraph({
-                              spacing: singleLineSpacing,
-                              children: [new TextRun({ text, size: 18 })],
-                            }),
-                          ],
-                        })
-                    ),
-                  })
-              ),
+              ...result.kisiKisi.map(item => new TableRow({
+                children: [
+                  item.no.toString(),
+                  item.kompetensiDasar,
+                  item.materi,
+                  item.indikatorSoal,
+                  item.levelKognitif.toUpperCase(),
+                  item.bentukSoal,
+                  item.nomorSoal.toString()
+                ].map(text => new TableCell({ children: [new Paragraph({ children: [new TextRun({ text, size: 18 })] })] })),
+              })),
             ],
           })
         );
       } else if (activeTab === "rubrik") {
-        const groupedRubrik = result.questions.map((q) => ({
+        const groupedRubrik = result.questions.map(q => ({
           questionNo: result.questions.indexOf(q) + 1,
-          items: result.rubrik.filter((r) => r.noSoal === result.questions.indexOf(q) + 1),
+          items: result.rubrik.filter(r => r.noSoal === result.questions.indexOf(q) + 1)
         }));
 
         children.push(
           new Paragraph({
-            children: [new TextRun({ text: "III. RUBRIK PENILAIAN", bold: true, size: 24 })],
-            spacing: { ...singleLineSpacing, before: 40, after: 100 },
+            children: [new TextRun({ text: "III. RUBRIK PENILAIAN", bold: true, size: 28 })],
+            spacing: { after: 200 },
           }),
-          ...groupedRubrik.flatMap((group) => [
+          ...groupedRubrik.flatMap(group => [
             new Paragraph({
-              children: [new TextRun({ text: `Soal Nomor ${group.questionNo}`, bold: true, size: 20 })],
-              spacing: { ...singleLineSpacing, before: 100, after: 40 },
+              children: [new TextRun({ text: `Soal Nomor ${group.questionNo}`, bold: true, size: 22 })],
+              spacing: { before: 200, after: 100 },
             }),
             new Table({
               width: { size: 100, type: WidthType.PERCENTAGE },
               rows: [
                 new TableRow({
-                  children: ["Aspek Penilaian", "Kriteria Skor", "Skor"].map(
-                    (text) =>
-                      new TableCell({
-                        margins: { top: 30, bottom: 30, left: 60, right: 60 },
-                        children: [
-                          new Paragraph({
-                            spacing: singleLineSpacing,
-                            children: [new TextRun({ text, bold: true, size: 18 })],
-                          }),
-                        ],
-                      })
+                  children: ["Aspek Penilaian", "Kriteria Skor", "Skor"].map(text => 
+                    new TableCell({ children: [new Paragraph({ children: [new TextRun({ text, bold: true, size: 18 })] })] })
                   ),
                 }),
-                ...group.items.map(
-                  (item) =>
-                    new TableRow({
-                      children: [item.aspek, item.kriteria, item.skor.toString()].map(
-                        (text) =>
-                          new TableCell({
-                            margins: { top: 30, bottom: 30, left: 60, right: 60 },
-                            children: [
-                              new Paragraph({
-                                spacing: singleLineSpacing,
-                                children: [new TextRun({ text, size: 18 })],
-                              }),
-                            ],
-                          })
-                      ),
-                    })
-                ),
+                ...group.items.map(item => new TableRow({
+                  children: [
+                    item.aspek,
+                    item.kriteria,
+                    item.skor.toString()
+                  ].map(text => new TableCell({ children: [new Paragraph({ children: [new TextRun({ text, size: 18 })] })] })),
+                })),
               ],
-            }),
+            })
           ])
         );
       } else if (activeTab === "kartu") {
         children.push(
           new Paragraph({
-            children: [new TextRun({ text: "IV. KARTU SOAL", bold: true, size: 24 })],
-            spacing: { ...singleLineSpacing, before: 40, after: 100 },
+            children: [new TextRun({ text: "IV. KARTU SOAL", bold: true, size: 28 })],
+            spacing: { after: 200 },
           }),
-          ...result.kartuSoal.flatMap((item, idx) => [
+          ...result.kartuSoal.flatMap(item => [
             new Paragraph({
-              children: [
-                new TextRun({
-                  text: `Kartu Soal ${idx + 1} · Materi: ${item.materi} | Level: ${item.levelKognitif.toUpperCase()}`,
-                  bold: true,
-                  size: 20,
-                }),
-              ],
-              spacing: { ...singleLineSpacing, before: 100, after: 20 },
+              children: [new TextRun({ text: `Materi: ${item.materi} | Level: ${item.levelKognitif.toUpperCase()}`, bold: true, size: 20 })],
+              spacing: { before: 200 },
             }),
-            new Paragraph({
-              spacing: singleLineSpacing,
-              children: [new TextRun({ text: `Indikator: ${item.indikatorSoal}`, italics: true, size: 18 })],
-            }),
-            new Paragraph({
-              spacing: singleLineSpacing,
-              children: [new TextRun({ text: `Soal: ${item.soal}`, size: 20 })],
-            }),
-            new Paragraph({
-              spacing: { ...singleLineSpacing, after: 40 },
-              children: [
-                new TextRun({ text: `Kunci: ${item.kunciJawaban}`, bold: true, color: "008000", size: 20 }),
-              ],
-            }),
-            new Paragraph({
-              spacing: singleLineSpacing,
-              children: [new TextRun({ text: "--------------------------------------------------", size: 18 })],
-            }),
+            new Paragraph({ children: [new TextRun({ text: `Indikator: ${item.indikatorSoal}`, italics: true, size: 18 })] }),
+            new Paragraph({ children: [new TextRun({ text: `Soal: ${item.soal}`, size: 22 })] }),
+            new Paragraph({ children: [new TextRun({ text: `Kunci: ${item.kunciJawaban}`, bold: true, color: "008000", size: 20 })] }),
+            new Paragraph({ children: [new TextRun({ text: "--------------------------------------------------", size: 18 })] }),
           ])
         );
       } else if (activeTab === "kunci") {
         children.push(
           new Paragraph({
-            children: [new TextRun({ text: "V. KUNCI JAWABAN", bold: true, size: 24 })],
-            spacing: { ...singleLineSpacing, before: 40, after: 100 },
+            children: [new TextRun({ text: "V. KUNCI JAWABAN", bold: true, size: 28 })],
+            spacing: { after: 200 },
           }),
-          ...result.kunciJawaban.map(
-            (item) =>
-              new Paragraph({
-                children: [
-                  new TextRun({ text: `${item.no}. Jawaban: ${item.jawaban}`, bold: true, size: 20 }),
-                  new TextRun({
-                    text: item.penjelasan ? ` — ${item.penjelasan}` : "",
-                    size: 19,
-                  }),
-                ],
-                spacing: { ...singleLineSpacing, before: 50, after: 20 },
-              })
-          )
+          ...result.kunciJawaban.map(item => new Paragraph({
+            children: [
+              new TextRun({ text: `${item.no}. Jawaban: ${item.jawaban}`, bold: true, size: 22 }),
+              new TextRun({ text: item.penjelasan ? `\nPenjelasan: ${item.penjelasan}` : "", size: 18 }),
+            ],
+            spacing: { before: 100 },
+          }))
         );
       }
 
       const doc = new Document({
-        styles: {
-          default: {
-            document: {
-              run: {
-                font: "Times New Roman",
-                size: 21,
-              },
-              paragraph: {
-                spacing: singleLineSpacing,
-              },
-            },
-          },
-        },
-        sections: [
-          {
-            properties: {
-              page: {
-                size: {
-                  width: 11906,
-                  height: 16838,
-                },
-                margin: {
-                  top: 720,
-                  bottom: 720,
-                  left: 850,
-                  right: 850,
-                },
-              },
-            },
-            children: children,
-          },
-        ],
+        sections: [{
+          properties: {},
+          children: children,
+        }],
       });
 
       const blob = await Packer.toBlob(doc);
@@ -1025,7 +693,7 @@ export default function ExamPreview({
   };
 
   return (
-    <div className="space-y-6 pb-20 print:space-y-0 print:pb-0">
+    <div className="space-y-6 pb-20">
       {/* Workspace Toolbar: Tabs + Export Actions */}
       <div className="bg-white p-3 rounded-2xl border border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 sticky top-20 z-20 print:hidden">
         <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto">
@@ -1229,22 +897,13 @@ export default function ExamPreview({
                 onChange={(e) => updateKopHeader({}, e.target.value)}
               />
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1 md:col-span-2">
               <label className="text-xs font-semibold text-slate-700">Alamat & Kontak Sekolah</label>
               <input
                 className="w-full px-3 py-2 rounded-lg border border-orange-300 focus:border-orange-500 outline-none text-xs"
                 placeholder="Jl. Pendidikan No. 10 · Telp. (021) 555-0192"
                 value={kop.schoolAddress || ""}
                 onChange={(e) => updateKopHeader({ schoolAddress: e.target.value })}
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs font-semibold text-slate-700">Tanggal Pelaksanaan Ujian</label>
-              <input
-                type="date"
-                className="w-full px-3 py-2 rounded-lg border border-orange-300 focus:border-orange-500 outline-none text-xs"
-                value={result.input.examDate || ""}
-                onChange={(e) => updateKopHeader({}, undefined, e.target.value)}
               />
             </div>
             <div className="space-y-1">
@@ -1267,7 +926,7 @@ export default function ExamPreview({
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-700">Waktu Pengerjaan</label>
+                <label className="text-xs font-semibold text-slate-700">Alokasi Waktu</label>
                 <input
                   className="w-full px-3 py-2 rounded-lg border border-orange-300 focus:border-orange-500 outline-none text-xs"
                   placeholder="90 Menit"
@@ -1277,97 +936,18 @@ export default function ExamPreview({
               </div>
             </div>
           </div>
-
-          <div className="pt-3 border-t border-slate-100 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-800">
-                Tabel Isian Identitas Siswa (Nama Lengkap, NISN/No. Absen, Kelas, Nilai)
-              </span>
-              <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={kop.showStudentIdentity !== false}
-                  onChange={(e) => updateKopHeader({ showStudentIdentity: e.target.checked })}
-                  className="accent-green-600 w-4 h-4 rounded"
-                />
-                <span>Tampilkan di Lembar Soal</span>
-              </label>
-            </div>
-
-            {kop.showStudentIdentity !== false && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                <input
-                  className="w-full px-3 py-2 rounded-lg border border-orange-300 focus:border-orange-500 outline-none text-xs"
-                  placeholder="Nama Lengkap (opsional)"
-                  value={kop.studentIdentityDefaults?.namaLengkap || ""}
-                  onChange={(e) =>
-                    updateKopHeader({
-                      studentIdentityDefaults: {
-                        ...kop.studentIdentityDefaults,
-                        namaLengkap: e.target.value,
-                      },
-                    })
-                  }
-                />
-                <input
-                  className="w-full px-3 py-2 rounded-lg border border-orange-300 focus:border-orange-500 outline-none text-xs"
-                  placeholder="NISN / No. Absen (opsional)"
-                  value={kop.studentIdentityDefaults?.nisn || ""}
-                  onChange={(e) =>
-                    updateKopHeader({
-                      studentIdentityDefaults: {
-                        ...kop.studentIdentityDefaults,
-                        nisn: e.target.value,
-                      },
-                    })
-                  }
-                />
-                <input
-                  className="w-full px-3 py-2 rounded-lg border border-orange-300 focus:border-orange-500 outline-none text-xs"
-                  placeholder="Kelas (opsional)"
-                  value={kop.studentIdentityDefaults?.kelas || ""}
-                  onChange={(e) =>
-                    updateKopHeader({
-                      studentIdentityDefaults: {
-                        ...kop.studentIdentityDefaults,
-                        kelas: e.target.value,
-                      },
-                    })
-                  }
-                />
-                <input
-                  className="w-full px-3 py-2 rounded-lg border border-orange-300 focus:border-orange-500 outline-none text-xs"
-                  placeholder="Nilai (opsional)"
-                  value={kop.studentIdentityDefaults?.nilai || ""}
-                  onChange={(e) =>
-                    updateKopHeader({
-                      studentIdentityDefaults: {
-                        ...kop.studentIdentityDefaults,
-                        nilai: e.target.value,
-                      },
-                    })
-                  }
-                />
-              </div>
-            )}
-          </div>
         </div>
       )}
 
       {/* A4 Preview Area */}
       <div 
         ref={previewRef}
-        className={cn(
-          "bg-white mx-auto w-full max-w-[210mm] print:shadow-none print:border-none print:rounded-none print:p-0 print:min-h-0",
-          isExportingPdf
-            ? "p-0 border-none rounded-none shadow-none min-h-0"
-            : "shadow-sm p-6 sm:p-10 min-h-[297mm] border border-gray-200 rounded-xl"
-        )}
+        className="bg-white shadow-sm mx-auto p-6 sm:p-12 min-h-[297mm] w-full max-w-[210mm] border border-gray-200 rounded-xl print:shadow-none print:border-none print:rounded-none print:p-0"
         id="a4-preview"
       >
         {/* Header / Kop Soal Resmi 3 Kolom */}
-        <div className="pdf-avoid-break mb-4 space-y-2.5">
-          <div className="grid grid-cols-[64px_1fr_64px] sm:grid-cols-[84px_1fr_84px] items-center gap-3 pb-2.5 border-b-4 border-double border-black">
+        <div className="mb-8">
+          <div className="grid grid-cols-[64px_1fr_64px] sm:grid-cols-[84px_1fr_84px] items-center gap-3 pb-4 border-b-4 border-double border-black">
             {/* Logo Kiri: Instansi / Dinas / Yayasan */}
             <div className="flex items-center justify-center min-h-[64px]">
               {kop.leftLogo && (
@@ -1414,254 +994,156 @@ export default function ExamPreview({
             </div>
           </div>
 
-          {/* Tabel Identitas Ujian Otomatis & Isian Identitas Siswa */}
-          <table className="w-full border-collapse border border-black text-xs sm:text-sm">
-            <tbody>
-              <tr>
-                <td className="border border-black px-3 py-1.5 w-1/2 align-middle">
-                  <span className="font-bold inline-block w-32">Mata Pelajaran</span>
-                  <span>: {result.input.subject}</span>
-                </td>
-                {kop.showStudentIdentity !== false ? (
-                  <td className="border border-black px-3 py-1.5 w-1/2 align-middle">
-                    <span className="font-bold inline-block w-32">Nama Lengkap</span>
-                    <span>: {kop.studentIdentityDefaults?.namaLengkap || "............................................"}</span>
-                  </td>
-                ) : (
-                  <td className="border border-black px-3 py-1.5 w-1/2 align-middle">
-                    <span className="font-bold inline-block w-32">Tanggal Ujian</span>
-                    <span>: {formatIndonesianDate(result.input.examDate) || result.input.teacherName || "-"}</span>
-                  </td>
-                )}
-              </tr>
-              <tr>
-                <td className="border border-black px-3 py-1.5 align-middle">
-                  <span className="font-bold inline-block w-32">Waktu Pengerjaan</span>
-                  <span>: {kop.examDuration || "90 Menit"}</span>
-                </td>
-                {kop.showStudentIdentity !== false ? (
-                  <td className="border border-black px-3 py-1.5 align-middle">
-                    <span className="font-bold inline-block w-32">NISN / No. Absen</span>
-                    <span>: {kop.studentIdentityDefaults?.nisn || "............................................"}</span>
-                  </td>
-                ) : (
-                  <td className="border border-black px-3 py-1.5 align-middle">
-                    <span className="font-bold inline-block w-32">Kelas / Fase</span>
-                    <span>: {result.input.className} / {result.input.phase}</span>
-                  </td>
-                )}
-              </tr>
-              <tr>
-                <td className="border border-black px-3 py-1.5 align-middle">
-                  <span className="font-bold inline-block w-32">Tanggal Ujian</span>
-                  <span>: {formatIndonesianDate(result.input.examDate) || result.input.teacherName || "-"}</span>
-                </td>
-                {kop.showStudentIdentity !== false ? (
-                  <td className="border border-black px-3 py-1.5 align-middle">
-                    <span className="font-bold inline-block w-32">Kelas</span>
-                    <span>: {kop.studentIdentityDefaults?.kelas || "............................................"}</span>
-                  </td>
-                ) : (
-                  <td className="border border-black px-3 py-1.5 align-middle">
-                    <span className="font-bold inline-block w-32">Kurikulum</span>
-                    <span className="capitalize">: {result.input.curriculum}</span>
-                  </td>
-                )}
-              </tr>
-              <tr>
-                <td className="border border-black px-3 py-1.5 align-middle">
-                  <span className="font-bold inline-block w-32">Kurikulum / Topik</span>
-                  <span className="capitalize">: {result.input.curriculum} · {result.input.topic}</span>
-                </td>
-                {kop.showStudentIdentity !== false ? (
-                  <td className="border border-black px-3 py-1.5 align-middle">
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <span className="font-bold inline-block w-32">Nilai</span>
-                        <span>: {kop.studentIdentityDefaults?.nilai || ""}</span>
-                      </div>
-                      {!kop.studentIdentityDefaults?.nilai && (
-                        <span className="inline-block w-20 h-6 border border-black bg-gray-50" />
-                      )}
-                    </div>
-                  </td>
-                ) : (
-                  <td className="border border-black px-3 py-1.5 align-middle">
-                    <span className="font-bold inline-block w-32">Topik</span>
-                    <span>: {result.input.topic}</span>
-                  </td>
-                )}
-              </tr>
-            </tbody>
-          </table>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-left mt-4 pb-3 border-b border-gray-300 text-xs sm:text-sm">
+            <div className="space-y-0.5">
+              <p><span className="font-bold inline-block w-32">Mata Pelajaran</span>: {result.input.subject}</p>
+              <p><span className="font-bold inline-block w-32">Kelas / Fase</span>: {result.input.className} / {result.input.phase}</p>
+              <p><span className="font-bold inline-block w-32">Kurikulum</span>: <span className="capitalize">{result.input.curriculum}</span></p>
+            </div>
+            <div className="space-y-0.5">
+              <p><span className="font-bold inline-block w-32">Nama Guru</span>: {result.input.teacherName}</p>
+              <p><span className="font-bold inline-block w-32">Waktu</span>: {kop.examDuration || "90 Menit"}</p>
+              <p><span className="font-bold inline-block w-32">Topik</span>: {result.input.topic}</p>
+            </div>
+          </div>
         </div>
 
         {/* Content Based on Tab */}
-        <div className="space-y-4">
+        <div className="space-y-8">
           {activeTab === "soal" && (
-            <div className="space-y-2">
-              <div className="pdf-avoid-break flex items-center justify-between border-b border-gray-300 pb-1.5 mb-1">
-                <h2 className="text-base font-bold leading-tight">I. SOAL UJIAN</h2>
-                {!isExportingPdf && (
-                  <button 
-                    onClick={handleAddQuestion}
-                    className="export-hidden flex items-center gap-1 text-xs bg-green-500 text-white px-3 py-1.5 rounded-lg hover:bg-green-600 transition-all print:hidden"
-                  >
-                    <Plus className="w-3 h-3" /> Tambah Soal
-                  </button>
-                )}
+            <div className="space-y-6">
+              <div className="flex items-center justify-between border-b border-gray-200 pb-2">
+                <h2 className="text-lg font-bold">I. SOAL UJIAN</h2>
+                <button 
+                  onClick={handleAddQuestion}
+                  className="flex items-center gap-1 text-xs bg-green-500 text-white px-3 py-1.5 rounded-lg hover:bg-green-600 transition-all print:hidden"
+                >
+                  <Plus className="w-3 h-3" /> Tambah Soal
+                </button>
               </div>
               {result.questions.map((q, index) => (
-                <div
-                  key={q.id}
-                  className={cn(
-                    "pdf-avoid-break group relative transition-all",
-                    isExportingPdf
-                      ? "py-1 px-0"
-                      : "py-1.5 px-2 hover:bg-gray-50 rounded-lg print:p-0 print:hover:bg-transparent"
-                  )}
-                >
-                  <div className="flex gap-2.5 items-start">
-                    <span className="font-bold text-gray-900 text-[13px] leading-[1.2] min-w-[20px]">
-                      {index + 1}.
-                    </span>
-                    <div className="flex-1 space-y-1 min-w-0">
-                      {editingId === q.id && !isExportingPdf ? (
+                <div key={q.id} className="group relative p-4 hover:bg-gray-50 rounded-xl transition-all">
+                  <div className="flex gap-4">
+                    <span className="font-bold text-gray-400">{index + 1}.</span>
+                    <div className="flex-1 space-y-3">
+                      {editingId === q.id ? (
                         <textarea
                           autoFocus
-                          className="export-hidden w-full p-2 border border-orange-500 rounded-lg outline-none text-sm print:hidden"
+                          className="w-full p-2 border border-orange-500 rounded-lg outline-none"
                           value={q.text}
                           onChange={(e) => handleEditQuestion(q.id, e.target.value)}
                           onBlur={() => setEditingId(null)}
                         />
                       ) : (
-                        <div className="space-y-1.5">
-                          <p className="text-gray-900 text-[13px] leading-[1.2] whitespace-pre-wrap">
-                            {q.text}
-                          </p>
+                        <div className="space-y-4">
+                          <p className="text-gray-800 leading-relaxed">{q.text}</p>
                           {q.image && (
-                            <div className="max-w-xs py-1">
-                              <img src={q.image} alt="Soal" className="rounded border border-gray-200 max-h-48 w-auto object-contain" referrerPolicy="no-referrer" />
+                            <div className="max-w-sm">
+                              <img src={q.image} alt="Soal" className="rounded-lg shadow-sm" referrerPolicy="no-referrer" />
                             </div>
                           )}
                         </div>
                       )}
                       
-                      {q.options && q.options.length > 0 && (
-                        <div
-                          className={cn(
-                            "grid pt-0.5",
-                            editingOptionsId === q.id && !isExportingPdf
-                              ? "grid-cols-1 sm:grid-cols-2 gap-2"
-                              : getOptionsGridClass(q.options)
-                          )}
-                        >
+                      {q.options && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 ml-2">
                           {q.options.map((opt, i) => (
-                            <div key={i} className="flex gap-1.5 text-[12.5px] leading-[1.2] text-gray-800 items-start">
-                              <span className="font-bold shrink-0">{String.fromCharCode(97 + i)}.</span>
-                              {editingOptionsId === q.id && !isExportingPdf ? (
+                            <div key={i} className="flex gap-2 text-sm text-gray-600 items-start group/opt">
+                              <span className="font-bold">{String.fromCharCode(65 + i)}.</span>
+                              {editingOptionsId === q.id ? (
                                 <input
-                                  className="export-hidden flex-1 p-1 border border-orange-300 rounded outline-none text-xs print:hidden"
+                                  className="flex-1 p-1 border border-orange-300 rounded outline-none text-xs"
                                   value={opt}
                                   onChange={(e) => handleEditOption(q.id, i, e.target.value)}
                                 />
                               ) : (
-                                <span className="min-w-0 break-words">{cleanOptionText(opt)}</span>
+                                <span>{opt}</span>
                               )}
                             </div>
                           ))}
                         </div>
                       )}
 
-                      {/* Question Actions (Hidden in Print & PDF Export) */}
-                      {!isExportingPdf && (
-                        <div className="export-hidden flex flex-wrap items-center gap-1.5 pt-2 border-t border-gray-100 mt-1.5 print:hidden transition-all">
-                          <button 
-                            type="button"
-                            onClick={() => setEditingId(editingId === q.id ? null : q.id)} 
-                            className={cn(
-                              "flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-md transition-all border",
-                              editingId === q.id 
-                                ? "bg-blue-600 text-white border-blue-600" 
-                                : "text-blue-600 bg-white border-blue-200 hover:bg-blue-50"
-                            )}
-                            title="Edit Teks Soal"
-                          >
-                            <Edit3 className="w-3 h-3" /> {editingId === q.id ? "Selesai" : "Edit Soal"}
-                          </button>
-                          
-                          {q.options && (
-                            <button 
-                              type="button"
-                              onClick={() => setEditingOptionsId(editingOptionsId === q.id ? null : q.id)} 
-                              className={cn(
-                                "flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-md transition-all border",
-                                editingOptionsId === q.id 
-                                  ? "bg-purple-600 text-white border-purple-600" 
-                                  : "text-purple-600 bg-white border-purple-200 hover:bg-purple-50"
-                              )}
-                              title="Edit Pilihan Jawaban"
-                            >
-                              <Edit3 className="w-3 h-3" /> {editingOptionsId === q.id ? "Selesai" : "Edit Opsi"}
-                            </button>
+                      {/* Question Actions (Hidden in Print) */}
+                      <div className="flex flex-wrap items-center gap-2 pt-4 border-t border-gray-100 mt-4 print:hidden transition-all">
+                        <button 
+                          onClick={() => setEditingId(editingId === q.id ? null : q.id)} 
+                          className={cn(
+                            "flex items-center gap-1.5 text-[10px] font-bold px-2.5 py-1.5 rounded-lg transition-all shadow-sm border",
+                            editingId === q.id 
+                              ? "bg-blue-600 text-white border-blue-600" 
+                              : "text-blue-600 bg-white border-blue-100 hover:bg-blue-50"
                           )}
-
+                          title="Edit Teks Soal"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" /> {editingId === q.id ? "Selesai" : "Edit Soal"}
+                        </button>
+                        
+                        {q.options && (
                           <button 
-                            type="button"
-                            onClick={() => setEditingAnswerId(editingAnswerId === q.id ? null : q.id)} 
+                            onClick={() => setEditingOptionsId(editingOptionsId === q.id ? null : q.id)} 
                             className={cn(
-                              "flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-md transition-all border",
-                              editingAnswerId === q.id 
-                                ? "bg-orange-600 text-white border-orange-600" 
-                                : "text-orange-600 bg-white border-orange-200 hover:bg-orange-50"
+                              "flex items-center gap-1.5 text-[10px] font-bold px-2.5 py-1.5 rounded-lg transition-all shadow-sm border",
+                              editingOptionsId === q.id 
+                                ? "bg-purple-600 text-white border-purple-600" 
+                                : "text-purple-600 bg-white border-purple-100 hover:bg-purple-50"
                             )}
-                            title="Edit Kunci Jawaban"
+                            title="Edit Pilihan Jawaban"
                           >
-                            <Edit3 className="w-3 h-3" /> {editingAnswerId === q.id ? "Selesai" : "Edit Kunci"}
+                            <Edit3 className="w-3.5 h-3.5" /> {editingOptionsId === q.id ? "Selesai" : "Edit Opsi"}
                           </button>
+                        )}
 
-                          <button 
-                            type="button"
-                            onClick={() => handleAddImage(q.id)} 
-                            className="flex items-center gap-1 text-[10px] font-bold text-emerald-600 bg-white border border-emerald-200 hover:bg-emerald-50 px-2 py-1 rounded-md transition-all"
-                            title="Tambah/Ganti Gambar"
-                          >
-                            <ImageIcon className="w-3 h-3" /> {q.image ? "Ganti Gambar" : "Tambah Gambar"}
-                          </button>
-
-                          {q.image && (
-                            <button 
-                              type="button"
-                              onClick={() => handleRemoveImage(q.id)} 
-                              className="flex items-center gap-1 text-[10px] font-bold text-red-600 bg-white border border-red-200 hover:bg-red-50 px-2 py-1 rounded-md transition-all"
-                              title="Hapus Gambar"
-                            >
-                              <Trash2 className="w-3 h-3" /> Hapus Gambar
-                            </button>
+                        <button 
+                          onClick={() => setEditingAnswerId(editingAnswerId === q.id ? null : q.id)} 
+                          className={cn(
+                            "flex items-center gap-1.5 text-[10px] font-bold px-2.5 py-1.5 rounded-lg transition-all shadow-sm border",
+                            editingAnswerId === q.id 
+                              ? "bg-orange-600 text-white border-orange-600" 
+                              : "text-orange-600 bg-white border-orange-100 hover:bg-orange-50"
                           )}
+                          title="Edit Kunci Jawaban"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" /> {editingAnswerId === q.id ? "Selesai" : "Edit Kunci"}
+                        </button>
 
-                          <button 
-                            type="button"
-                            onClick={() => handleDeleteQuestion(index)} 
-                            className="flex items-center gap-1 text-[10px] font-bold text-red-600 bg-white border border-red-200 hover:bg-red-50 px-2 py-1 rounded-md transition-all"
-                            title="Hapus Soal Ini"
-                          >
-                            <Trash2 className="w-3 h-3" /> Hapus Soal
-                          </button>
-                          
-                          <button 
-                            type="button"
-                            onClick={handleAddQuestion} 
-                            className="flex items-center gap-1 text-[10px] font-bold text-green-600 bg-white border border-green-200 hover:bg-green-50 px-2 py-1 rounded-md transition-all"
-                            title="Tambah Soal Baru"
-                          >
-                            <Plus className="w-3 h-3" /> Tambah Soal
-                          </button>
-                        </div>
-                      )}
+                        <button 
+                          onClick={() => handleAddImage(q.id)} 
+                          className="flex items-center gap-1.5 text-[10px] font-bold text-emerald-600 bg-white border border-emerald-100 hover:bg-emerald-50 px-2.5 py-1.5 rounded-lg shadow-sm transition-all"
+                          title="Tambah/Ganti Gambar"
+                        >
+                          <ImageIcon className="w-3.5 h-3.5" /> {q.image ? "Ganti Gambar" : "Tambah Gambar"}
+                        </button>
 
-                      {editingAnswerId === q.id && !isExportingPdf && (
-                        <div className="export-hidden mt-2 p-3 bg-orange-50 rounded-lg border border-orange-100 print:hidden">
+                        {q.image && (
+                          <button 
+                            onClick={() => handleRemoveImage(q.id)} 
+                            className="flex items-center gap-1.5 text-[10px] font-bold text-red-600 bg-white border border-red-100 hover:bg-red-50 px-2.5 py-1.5 rounded-lg shadow-sm transition-all"
+                            title="Hapus Gambar"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Hapus Gambar
+                          </button>
+                        )}
+
+                        <button 
+                          onClick={() => handleDeleteQuestion(index)} 
+                          className="flex items-center gap-1.5 text-[10px] font-bold text-red-600 bg-white border border-red-100 hover:bg-red-50 px-2.5 py-1.5 rounded-lg shadow-sm transition-all"
+                          title="Hapus Soal Ini"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Hapus Soal
+                        </button>
+                        
+                        <button 
+                          onClick={handleAddQuestion} 
+                          className="flex items-center gap-1.5 text-[10px] font-bold text-green-600 bg-white border border-green-100 hover:bg-green-50 px-2.5 py-1.5 rounded-lg shadow-sm transition-all"
+                          title="Tambah Soal Baru"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> Tambah Soal
+                        </button>
+                      </div>
+
+                      {editingAnswerId === q.id && (
+                        <div className="mt-2 p-3 bg-orange-50 rounded-lg border border-orange-100 animate-in fade-in slide-in-from-top-1">
                           <label className="text-[10px] font-bold text-orange-700 block mb-1 uppercase tracking-wider">Kunci Jawaban & Penjelasan:</label>
                           <div className="space-y-2">
                             <input
@@ -1669,7 +1151,7 @@ export default function ExamPreview({
                               className="w-full p-2 border border-orange-300 rounded-lg outline-none text-sm"
                               value={q.correctAnswer}
                               onChange={(e) => handleEditAnswer(q.id, e.target.value)}
-                              placeholder="Kunci Jawaban (Contoh: a)"
+                              placeholder="Kunci Jawaban (Contoh: A)"
                             />
                             <textarea
                               className="w-full p-2 border border-orange-200 rounded-lg outline-none text-xs h-16"
@@ -1692,30 +1174,32 @@ export default function ExamPreview({
           )}
 
           {activeTab === "kunci" && (
-            <div className="space-y-3">
-              <h2 className="pdf-avoid-break text-base font-bold border-b border-gray-300 pb-1.5 uppercase">V. Kunci Jawaban & Pembahasan</h2>
-              <div className="space-y-2.5">
+            <div className="space-y-6">
+              <h2 className="text-lg font-bold border-b border-gray-200 pb-2 uppercase">V. Kunci Jawaban & Pembahasan</h2>
+              <div className="space-y-4">
                 {result.kunciJawaban.map((item, index) => {
                   const question = result.questions[index];
                   return (
-                    <div key={item.no} className="pdf-avoid-break p-3 bg-white rounded-xl border border-gray-200">
-                      <div className="flex items-start gap-3">
-                        <span className="flex-shrink-0 w-7 h-7 bg-green-600 text-white rounded-lg flex items-center justify-center font-bold text-xs">
+                    <div key={item.no} className="p-5 bg-white rounded-2xl border border-gray-200 shadow-sm hover:shadow-md transition-all">
+                      <div className="flex items-start gap-4">
+                        <span className="flex-shrink-0 w-10 h-10 bg-green-600 text-white rounded-xl flex items-center justify-center font-black text-lg shadow-lg shadow-green-100">
                           {item.no}
                         </span>
-                        <div className="flex-1 space-y-1.5 leading-[1.2]">
-                          {question?.text && (
-                            <p className="text-xs text-gray-600 line-clamp-2 italic">"{question.text}"</p>
-                          )}
+                        <div className="flex-1 space-y-3">
+                          <div className="pb-2 border-b border-gray-50">
+                            <p className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-1">Pertanyaan:</p>
+                            <p className="text-sm text-gray-700 line-clamp-2 italic">"{question?.text}"</p>
+                          </div>
                           
                           <div className="flex items-center gap-2">
-                            <span className="px-1.5 py-0.5 bg-green-100 text-green-700 rounded text-[10px] font-bold uppercase">Kunci</span>
-                            <p className="font-bold text-gray-900 text-sm">{item.jawaban}</p>
+                            <span className="px-2 py-1 bg-green-100 text-green-700 rounded text-[10px] font-bold uppercase">Kunci</span>
+                            <p className="font-black text-gray-900 text-lg">{item.jawaban}</p>
                           </div>
 
                           {item.penjelasan && (
-                            <div className="bg-orange-50/50 p-2 rounded-lg border border-orange-100">
-                              <p className="text-xs text-gray-700 leading-[1.25]">{item.penjelasan}</p>
+                            <div className="bg-orange-50/50 p-3 rounded-xl border border-orange-100/50">
+                              <p className="text-[10px] font-bold text-orange-700 uppercase tracking-widest mb-1">Pembahasan:</p>
+                              <p className="text-sm text-gray-600 leading-relaxed">{item.penjelasan}</p>
                             </div>
                           )}
                         </div>
@@ -1728,30 +1212,30 @@ export default function ExamPreview({
           )}
 
           {activeTab === "kisi" && (
-            <div className="space-y-3">
-              <h2 className="pdf-avoid-break text-base font-bold border-b border-gray-300 pb-1.5">II. KISI-KISI SOAL</h2>
-              <table className="w-full border-collapse border border-black text-xs leading-[1.2]">
+            <div className="space-y-6">
+              <h2 className="text-lg font-bold border-b border-gray-200 pb-2">II. KISI-KISI SOAL</h2>
+              <table className="w-full border-collapse border border-black text-xs">
                 <thead>
                   <tr className="bg-gray-100">
-                    <th className="border border-black p-1.5 w-8">No</th>
-                    <th className="border border-black p-1.5">Kompetensi Dasar</th>
-                    <th className="border border-black p-1.5">Materi</th>
-                    <th className="border border-black p-1.5">Indikator Soal</th>
-                    <th className="border border-black p-1.5 w-12">Level</th>
-                    <th className="border border-black p-1.5">Bentuk</th>
-                    <th className="border border-black p-1.5 w-8">No Soal</th>
+                    <th className="border border-black p-2 w-8">No</th>
+                    <th className="border border-black p-2">Kompetensi Dasar</th>
+                    <th className="border border-black p-2">Materi</th>
+                    <th className="border border-black p-2">Indikator Soal</th>
+                    <th className="border border-black p-2 w-12">Level</th>
+                    <th className="border border-black p-2">Bentuk</th>
+                    <th className="border border-black p-2 w-8">No Soal</th>
                   </tr>
                 </thead>
                 <tbody>
                   {result.kisiKisi.map((item, i) => (
-                    <tr key={i} className="pdf-avoid-break">
-                      <td className="border border-black p-1.5 text-center">{item.no}</td>
-                      <td className="border border-black p-1.5">{item.kompetensiDasar}</td>
-                      <td className="border border-black p-1.5">{item.materi}</td>
-                      <td className="border border-black p-1.5">{item.indikatorSoal}</td>
-                      <td className="border border-black p-1.5 text-center uppercase">{item.levelKognitif}</td>
-                      <td className="border border-black p-1.5 capitalize">{item.bentukSoal}</td>
-                      <td className="border border-black p-1.5 text-center">{item.nomorSoal}</td>
+                    <tr key={i}>
+                      <td className="border border-black p-2 text-center">{item.no}</td>
+                      <td className="border border-black p-2">{item.kompetensiDasar}</td>
+                      <td className="border border-black p-2">{item.materi}</td>
+                      <td className="border border-black p-2">{item.indikatorSoal}</td>
+                      <td className="border border-black p-2 text-center uppercase">{item.levelKognitif}</td>
+                      <td className="border border-black p-2 capitalize">{item.bentukSoal}</td>
+                      <td className="border border-black p-2 text-center">{item.nomorSoal}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1760,32 +1244,32 @@ export default function ExamPreview({
           )}
 
           {activeTab === "rubrik" && (
-            <div className="space-y-3">
-              <h2 className="pdf-avoid-break text-base font-bold border-b border-gray-300 pb-1.5">III. RUBRIK PENILAIAN</h2>
-              <div className="space-y-4">
+            <div className="space-y-6">
+              <h2 className="text-lg font-bold border-b border-gray-200 pb-2">III. RUBRIK PENILAIAN</h2>
+              <div className="space-y-8">
                 {result.questions.map((q, qIdx) => {
                   const items = result.rubrik.filter(r => r.noSoal === qIdx + 1);
                   if (items.length === 0) return null;
                   
                   return (
-                    <div key={qIdx} className="pdf-avoid-break space-y-1.5">
-                      <h3 className="text-xs font-bold bg-gray-50 px-2.5 py-1.5 border border-gray-300 rounded text-gray-900 tabular-nums">
+                    <div key={qIdx} className="space-y-3">
+                      <h3 className="text-sm font-bold bg-gray-50 px-3 py-2 border border-gray-300 rounded text-gray-900 tabular-nums">
                         Soal Nomor {qIdx + 1}
                       </h3>
-                      <table className="w-full border-collapse border border-black text-xs leading-[1.2]">
+                      <table className="w-full border-collapse border border-black text-xs">
                         <thead>
                           <tr className="bg-gray-100">
-                            <th className="border border-black p-1.5 w-32">Aspek Penilaian</th>
-                            <th className="border border-black p-1.5">Kriteria Skor</th>
-                            <th className="border border-black p-1.5 w-16">Skor</th>
+                            <th className="border border-black p-2 w-32">Aspek Penilaian</th>
+                            <th className="border border-black p-2">Kriteria Skor</th>
+                            <th className="border border-black p-2 w-16">Skor</th>
                           </tr>
                         </thead>
                         <tbody>
                           {items.map((item, i) => (
                             <tr key={i}>
-                              <td className="border border-black p-1.5 font-bold">{item.aspek}</td>
-                              <td className="border border-black p-1.5">{item.kriteria}</td>
-                              <td className="border border-black p-1.5 text-center">{item.skor}</td>
+                              <td className="border border-black p-2 font-bold">{item.aspek}</td>
+                              <td className="border border-black p-2">{item.kriteria}</td>
+                              <td className="border border-black p-2 text-center">{item.skor}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -1798,52 +1282,52 @@ export default function ExamPreview({
           )}
 
           {activeTab === "kartu" && (
-            <div className="space-y-4">
-              <h2 className="pdf-avoid-break text-base font-bold border-b border-gray-300 pb-1.5 uppercase">IV. Kartu Soal</h2>
-              <div className="grid grid-cols-1 gap-4">
+            <div className="space-y-8">
+              <h2 className="text-lg font-bold border-b border-gray-200 pb-2 uppercase">IV. Kartu Soal</h2>
+              <div className="grid grid-cols-1 gap-10">
                 {result.kartuSoal.map((item, i) => (
-                  <div key={i} className="pdf-avoid-break bg-white border-2 border-black overflow-hidden">
+                  <div key={i} className="bg-white border-2 border-black overflow-hidden shadow-sm">
                     {/* Header Kartu Soal */}
-                    <div className="bg-gray-100 border-b-2 border-black p-2 text-center">
-                      <h3 className="font-bold text-xs uppercase tracking-tight">KARTU SOAL NOMOR {i + 1}</h3>
+                    <div className="bg-gray-100 border-b-2 border-black p-3 text-center">
+                      <h3 className="font-black text-sm uppercase tracking-tighter">KARTU SOAL NOMOR {i + 1}</h3>
                     </div>
 
                     <div className="p-0">
-                      <table className="w-full border-collapse text-[11px] leading-[1.2]">
+                      <table className="w-full border-collapse text-[11px]">
                         <tbody>
                           <tr>
-                            <td className="border-b border-r border-black p-1.5 font-bold w-1/3 bg-gray-50">Kompetensi Dasar / CP</td>
-                            <td className="border-b border-black p-1.5">{item.kompetensiDasar}</td>
+                            <td className="border-b border-r border-black p-2 font-bold w-1/3 bg-gray-50">Kompetensi Dasar / CP</td>
+                            <td className="border-b border-black p-2">{item.kompetensiDasar}</td>
                           </tr>
                           <tr>
-                            <td className="border-b border-r border-black p-1.5 font-bold bg-gray-50">Materi</td>
-                            <td className="border-b border-black p-1.5">{item.materi}</td>
+                            <td className="border-b border-r border-black p-2 font-bold bg-gray-50">Materi</td>
+                            <td className="border-b border-black p-2">{item.materi}</td>
                           </tr>
                           <tr>
-                            <td className="border-b border-r border-black p-1.5 font-bold bg-gray-50">Indikator Soal</td>
-                            <td className="border-b border-black p-1.5">{item.indikatorSoal}</td>
+                            <td className="border-b border-r border-black p-2 font-bold bg-gray-50">Indikator Soal</td>
+                            <td className="border-b border-black p-2">{item.indikatorSoal}</td>
                           </tr>
                           <tr>
-                            <td className="border-b border-r border-black p-1.5 font-bold bg-gray-50">Level Kognitif</td>
-                            <td className="border-b border-black p-1.5 uppercase">{item.levelKognitif}</td>
+                            <td className="border-b border-r border-black p-2 font-bold bg-gray-50">Level Kognitif</td>
+                            <td className="border-b border-black p-2 uppercase">{item.levelKognitif}</td>
                           </tr>
                         </tbody>
                       </table>
 
-                      <div className="p-3 space-y-2">
-                        <div className="space-y-1">
-                          <p className="text-[10px] font-bold uppercase tracking-wider text-gray-500">Butir Soal:</p>
-                          <div className="text-xs leading-[1.25] text-gray-900 whitespace-pre-wrap">
+                      <div className="p-4 space-y-4">
+                        <div className="space-y-2">
+                          <p className="text-xs font-bold uppercase tracking-widest text-gray-400">Butir Soal:</p>
+                          <div className="text-sm leading-relaxed text-gray-800 whitespace-pre-wrap">
                             {item.soal}
                           </div>
                         </div>
 
-                        <div className="pt-2 border-t border-dashed border-gray-300">
-                          <div className="flex items-center gap-1.5 mb-1 text-green-700">
+                        <div className="mt-6 pt-4 border-t border-dashed border-gray-300">
+                          <div className="flex items-center gap-1.5 mb-2 text-green-700">
                             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                            <p className="text-[10px] font-bold uppercase tracking-wider">Kunci Jawaban:</p>
+                            <p className="text-xs font-bold uppercase tracking-wider">Kunci Jawaban:</p>
                           </div>
-                          <div className="bg-green-50 p-2 rounded border border-green-200 text-xs font-bold text-green-900">
+                          <div className="bg-green-50 p-3 rounded-lg border border-green-200 text-sm font-bold text-green-900">
                             {item.kunciJawaban}
                           </div>
                         </div>
